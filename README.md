@@ -34,7 +34,7 @@ Open Settings on the page. The "New seasons" part says whether Sonarr can be rea
 ## Accounts
 
 - Each Jellyfin account has its own ratings, reviews, ranking and suggestions. What someone watched in Jellyfin also shapes their suggestions.
-- Jellyfin admins can change settings, auto-delete, "Never delete" and "Get new seasons", because these affect everyone. Others can't.
+- Jellyfin admins can change settings, auto-delete, "Never delete", "Delete" and "Get new seasons", because these affect everyone. Others can't.
 - Downloads are made as the matching Seerr user, so Seerr's approvals and limits apply. Jellyfin users who aren't in Seerr can't download until an admin imports them there or sets `SEERR_USER_ID`.
 - Passwords go to Jellyfin and are not stored. The sign-in token is kept in `state.json`, and signing out ends it on every device.
 
@@ -51,7 +51,8 @@ Open Settings on the page. The "New seasons" part says whether Sonarr can be rea
 - After you turn it on or change a limit, nothing goes before the notice period (7 days) is over. At most 10 titles go per day. You can change both.
 - "Never delete" on the Library page keeps a title. A title can also have its own limit there. Titles that anyone gave 4 or 5 stars are kept unless you change that.
 - Deleting goes through Seerr, which removes the title and its files from Radarr or Sonarr. A show goes as a whole, not by season or episode. A new season restarts the show's clock.
-- Titles that Radarr or Sonarr don't manage are never deleted.
+- Auto-delete skips titles that Seerr hasn't linked to Radarr or Sonarr.
+- "Delete" on the Library page or in a title's details removes it from disk right away, after a confirmation. For titles that Seerr hasn't linked, it looks in Radarr or Sonarr itself, and then in Jellyfin. Deleting through Jellyfin only works if Jellyfin lets your account delete media.
 - If Seerr downloads titles from a watchlist automatically, take a deleted title off that watchlist, or Seerr will download it again.
 
 ## New seasons

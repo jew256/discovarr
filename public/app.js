@@ -3,7 +3,8 @@ const main = $('#main');
 const sheet = $('#sheet');
 const filterBox = $('#filters');
 const reviewBox = $('#review');
-const modals = [sheet, filterBox, reviewBox];
+const confirmBox = $('#confirm');
+const modals = [sheet, filterBox, reviewBox, confirmBox];
 let config;
 
 // Builds elements with text only, so titles can never inject markup.
@@ -245,6 +246,7 @@ function poster(item, { size = 'w342', button = true, badge = true } = {}) {
 function card(item) {
   const facts = [item.year, kind(item), item.votes >= 10 && item.rating ? `${item.rating.toFixed(1)}/10` : null, item.watched ? 'watched' : null].filter(Boolean).join(', ');
   const el = h('article', { className: 'card' });
+  el.shows = item;
   const body = h('div', {});
   if (item.unmatched) {
     body.append(poster(item, { button: false }), h('p', { className: 'name' }, item.title),
@@ -559,7 +561,7 @@ function planText(e) {
   switch (p.state) {
     case 'kept': return ['Kept until you change it', 'good'];
     case 'liked': return ['Kept because of a rating of 4 stars or more', 'good'];
-    case 'unmanaged': return [`Not linked to ${e.type === 'movie' ? 'Radarr' : 'Sonarr'}, so it can't be deleted from here`, ''];
+    case 'unmanaged': return [`Not linked to ${e.type === 'movie' ? 'Radarr' : 'Sonarr'}, so auto-delete skips it`, ''];
     case 'undated': return ['Seerr has no added date, so it stays', ''];
     case 'busy': return ['Downloading, so it stays for now', ''];
     case 'due': return e.error ? ['Will try again within a day', 'warn'] : ['Will be deleted at the next check', 'warn'];
@@ -587,7 +589,26 @@ function controls(e, onChange) {
     e.follow && followToggle(e, onChange),
     h('label', { className: 'toggle' }, h('input', { type: 'checkbox', checked: e.plan.state === 'kept', onchange: (ev) => send(ev.target, 'keep', { keep: ev.target.checked }) }), 'Never delete'),
     limit,
+    h('button', { className: 'delete', onclick: () => confirmDelete(e) }, 'Delete'),
   ];
+}
+
+function confirmDelete(e) {
+  const go = h('button', { className: 'danger', onclick: () => attempt(go, async () => {
+    await api('delete', { type: e.type, id: e.id });
+    confirmBox.close();
+    toast(`${e.title} deleted`);
+    // Everything on screen that still shows the title as being in the library.
+    document.querySelectorAll('.item, .card').forEach((el) => {
+      if (el.shows?.key === e.key) el.classList.contains('item') ? el.remove() : el.replaceWith(card(Object.assign(el.shows, { status: null, jellyfinId: null })));
+    });
+    if (sheet.open) openTitle(e);
+  }) }, 'Delete');
+  confirmBox.replaceChildren(
+    h('div', { className: 'filter-head' }, h('h2', {}, `Delete ${e.title}?`)),
+    h('div', { className: 'review-body' }, h('p', {}, e.type === 'movie' ? 'The files are removed from disk.' : 'All seasons are removed from disk.')),
+    h('div', { className: 'filter-foot' }, h('button', { onclick: () => confirmBox.close() }, 'Cancel'), go));
+  openModal(confirmBox);
 }
 
 function followToggle(e, onChange) {
@@ -604,6 +625,7 @@ function followToggle(e, onChange) {
 
 function libraryItem(e) {
   const el = h('div', { className: 'item' });
+  el.shows = e;
   const paint = () => {
     const [text, tone] = planText(e);
     el.replaceChildren(

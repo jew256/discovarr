@@ -8,6 +8,7 @@ import { Seerr, SeerrError, normalize } from './lib/seerr.js';
 import { Cleaner, isStored, planFor } from './lib/cleanup.js';
 import { recommend } from './lib/recommend.js';
 import { Jellyfin } from './lib/jellyfin.js';
+import { Remover } from './lib/remove.js';
 import { Letterboxd, userName } from './lib/letterboxd.js';
 import { answer, question, undo, unplace, unranked } from './lib/rank.js';
 import { Progress } from './lib/progress.js';
@@ -32,6 +33,7 @@ const sonarr = new Sonarr(seerr, { url: env.SONARR_URL, apiKey: env.SONARR_API_K
 const radarr = new Arr(seerr, 'Radarr', { url: env.RADARR_URL, apiKey: env.RADARR_API_KEY, seerrUrl: env.SEERR_URL });
 const progress = new Progress(seerr, { movie: radarr, tv: sonarr });
 const jellyfin = new Jellyfin(seerr, store, { url: env.JELLYFIN_URL, publicUrl: env.JELLYFIN_PUBLIC_URL, seerrUrl: env.SEERR_URL });
+const remover = new Remover({ store, seerr, radarr, sonarr, jellyfin });
 const watcher = new SeasonWatcher(store, seerr, sonarr);
 const data = store.data;
 const letterboxd = new Letterboxd(store, seerr, { base: env.LETTERBOXD_URL, changed: changeReview });
@@ -484,6 +486,17 @@ const routes = {
     return entryFor(user, key);
   },
 
+  'POST /api/delete': async ({ body, user }) => {
+    const { type, id, key } = refOf(body.type, body.id);
+    try {
+      await remover.remove(user, type, id);
+    } catch (e) {
+      throw new HttpError(502, `Not deleted. ${e.message}`);
+    }
+    console.log(`${user.name} deleted ${seerr.meta[key]?.title || key}`);
+    return {};
+  },
+
   'POST /api/days': async ({ body, user }) => {
     const { key } = refOf(body.type, body.id);
     if (body.days === null) delete data.days[key];
@@ -644,7 +657,7 @@ async function readBody(req) {
 }
 
 // These affect everyone's files, so they are for Jellyfin admins.
-const adminOnly = new Set(['POST /api/keep', 'POST /api/days', 'POST /api/follow', 'POST /api/settings', 'POST /api/cleanup/preview', 'GET /api/seasons']);
+const adminOnly = new Set(['POST /api/keep', 'POST /api/delete', 'POST /api/days', 'POST /api/follow', 'POST /api/settings', 'POST /api/cleanup/preview', 'GET /api/seasons']);
 
 async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');
