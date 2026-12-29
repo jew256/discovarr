@@ -32,8 +32,8 @@ test('turning rules on, or exposing one title, gives notice first', () => {
 });
 test('kept, liked, unlinked, undated and downloading titles stay', () => {
   assert.equal(state('movie:1', media(999), make({}, { keep: { 'movie:1': true } })), 'kept');
-  assert.equal(state('movie:1', media(999), make({}, { ratings: { 'movie:1': { value: 1 } } })), 'liked');
-  assert.equal(state('movie:1', media(999), make({ keepLiked: false }, { ratings: { 'movie:1': { value: 1 } } })), 'due');
+  assert.equal(state('movie:1', media(999), make({}, { users: { a: { reviews: { 'movie:1': { stars: 4 } } } } })), 'liked');
+  assert.equal(state('movie:1', media(999), make({ keepLiked: false }, { users: { a: { reviews: { 'movie:1': { stars: 4 } } } } })), 'due');
   assert.equal(state('movie:1', media(999, { externalServiceId: null }), make()), 'unmanaged');
   assert.equal(state('movie:1', media(0, { mediaAddedAt: null }), make()), 'undated');
   assert.equal(state('movie:1', media(999, { downloadStatus: [{}] }), make()), 'busy');
@@ -84,8 +84,13 @@ test('follow choices', () => {
   const d = make();
   assert.equal(followState('tv:1', { status: 5 }, d), 'library');
   assert.equal(followState('tv:1', { status: 7 }, d), 'watched');
-  assert.equal(followState('tv:1', { status: 7 }, d, { plex: true }), 'none');
-  assert.equal(followState('tv:1', null, d, { plex: true, watched: true }), 'watched');
+  assert.equal(followState('tv:1', null, d), 'none');
+  d.watchedShows['tv:1'] = true;
+  assert.equal(followState('tv:1', null, d), 'watched');
+  d.users = { a: { reviews: { 'tv:1': { stars: 1 } } } };
+  assert.equal(followState('tv:1', { status: 5 }, d), 'disliked');
+  d.users.b = { reviews: { 'tv:1': { stars: 5 } } };
+  assert.equal(followState('tv:1', { status: 5 }, d), 'library');
   d.seasonChoice['tv:1'] = 'off';
   assert.equal(followState('tv:1', { status: 5 }, d), 'off');
 });
@@ -106,7 +111,7 @@ const watcherWith = ({ profiles, series, seasons }) => {
     find: async () => series,
     change: async (s, id, f) => calls.push(['SONARR', id, f]),
   };
-  return { calls, data, w: new SeasonWatcher({ data, save() {} }, seerr, sonarr, { ready: false }) };
+  return { calls, data, w: new SeasonWatcher({ data, save() {} }, seerr, sonarr) };
 };
 const season = (n, d) => ({ seasonNumber: n, episodeCount: 8, airDate: ago(d).slice(0, 10) });
 test('old seasons are left alone, a new one is requested once in 1080p', async () => {

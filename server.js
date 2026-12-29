@@ -3,16 +3,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { Store } from './lib/store.js';
+import { Store, lovedByAnyone } from './lib/store.js';
 import { Seerr, SeerrError, normalize } from './lib/seerr.js';
 import { Cleaner, isStored, planFor } from './lib/cleanup.js';
 import { recommend } from './lib/recommend.js';
+import { Jellyfin } from './lib/jellyfin.js';
+import { answer, question, undo, unplace, unranked } from './lib/rank.js';
 import { Progress } from './lib/progress.js';
-import { Arr, PlexHistory, SeasonWatcher, Sonarr, airedSeasons, followState, isFollowed } from './lib/seasons.js';
+import { Arr, SeasonWatcher, Sonarr, airedSeasons, followState, isFollowed } from './lib/seasons.js';
 import { SERVICES, Top10 } from './lib/top10.js';
 
 const env = process.env;
-const missing = ['SEERR_URL', 'SEERR_API_KEY', 'APP_PASSWORD'].filter((k) => !env[k]);
+const missing = ['SEERR_URL', 'SEERR_API_KEY'].filter((k) => !env[k]);
 if (missing.length) {
   console.error(`Missing settings: ${missing.join(', ')}. Copy .env.example to .env and fill it in.`);
   process.exit(1);
@@ -22,14 +24,14 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const dir = env.DATA_DIR || path.join(here, 'data');
 const imageBase = env.IMAGE_BASE || 'https://image.tmdb.org/t/p';
 const store = new Store(dir);
-const seerr = new Seerr({ url: env.SEERR_URL, apiKey: env.SEERR_API_KEY, userId: env.SEERR_USER_ID, dir });
+const seerr = new Seerr({ url: env.SEERR_URL, apiKey: env.SEERR_API_KEY, dir });
 const top10 = new Top10(seerr, dir, { netflixUrl: env.NETFLIX_URL, listBase: env.LIST_BASE });
 const cleaner = new Cleaner(store, seerr);
 const sonarr = new Sonarr(seerr, { url: env.SONARR_URL, apiKey: env.SONARR_API_KEY, seerrUrl: env.SEERR_URL });
 const radarr = new Arr(seerr, 'Radarr', { url: env.RADARR_URL, apiKey: env.RADARR_API_KEY, seerrUrl: env.SEERR_URL });
 const progress = new Progress(seerr, { movie: radarr, tv: sonarr });
-const plex = new PlexHistory(seerr, { url: env.PLEX_URL, token: env.PLEX_TOKEN });
-const watcher = new SeasonWatcher(store, seerr, sonarr, plex);
+const jellyfin = new Jellyfin(seerr, store, { url: env.JELLYFIN_URL, publicUrl: env.JELLYFIN_PUBLIC_URL, seerrUrl: env.SEERR_URL });
+const watcher = new SeasonWatcher(store, seerr, sonarr);
 const data = store.data;
 
 class HttpError extends Error {
@@ -42,18 +44,69 @@ const bad = (m) => new HttpError(400, m);
 
 // ---------- sign-in ----------
 const WEEK = 7 * 86400000;
-const sign = (text) =>
-  crypto.createHmac('sha256', data.secret + env.APP_PASSWORD).update(text).digest('hex');
+const sign = (text) => crypto.createHmac('sha256', data.secret).update(text).digest('hex');
 const same = (a, b) => {
   const h = (s) => crypto.createHash('sha256').update(String(s)).digest();
   return crypto.timingSafeEqual(h(a), h(b));
 };
-const signedIn = (req) => {
+function signedIn(req) {
   const token = /(?:^|;\s*)session=([^;]+)/.exec(req.headers.cookie || '')?.[1] || '';
-  const [until, mac] = token.split('.');
-  return !!mac && Number(until) > Date.now() && same(mac, sign(until));
-};
-let misses = [];
+  const [id, until, mac] = token.split('.');
+  if (!mac || !(Number(until) > Date.now()) || !same(mac, sign(`${id}.${until}`))) return null;
+  const user = Object.hasOwn(data.users, id) ? data.users[id] : null;
+  return user?.token ? user : null;
+}
+const misses = new Map(); // user name -> times of recent wrong passwords
+
+async function signIn(body) {
+  const name = String(body.name || '').trim().slice(0, 200);
+  if (!name) throw bad('Enter your Jellyfin user name');
+  const slot = name.toLowerCase();
+  const recent = (misses.get(slot) || []).filter((t) => t > Date.now() - 15 * 60000);
+  if (recent.length >= 10) throw new HttpError(429, 'Too many wrong passwords. Try again in 15 minutes.');
+  let account;
+  try {
+    account = await jellyfin.signIn(name, String(body.password || ''));
+  } catch (e) {
+    if (e.status !== 401) throw new HttpError(502, e.message);
+    if (misses.size > 1000) misses.clear();
+    misses.set(slot, [...recent, Date.now()]);
+    throw new HttpError(401, 'Jellyfin did not accept that user name and password.');
+  }
+  misses.delete(slot);
+  const user = (data.users[account.id] ??= { reviews: {}, order: [], placing: null, placed: null });
+  Object.assign(user, account);
+  adoptOldRatings(user);
+  jellyfin.views.delete(user.id);
+  store.save();
+  return user;
+}
+
+// Before accounts there was one shared list of likes. It goes to the first admin.
+function adoptOldRatings(user) {
+  if (!data.ratings || !user.admin) return;
+  for (const [key, r] of Object.entries(data.ratings)) {
+    user.reviews[key] ??= { stars: r.value === 1 ? 4 : 1, text: '', at: r.at, item: r.item };
+  }
+  delete data.ratings;
+}
+
+// The Seerr account to act as, so approvals and limits set in Seerr still apply.
+async function seerrUser(user) {
+  if (!user.seerr || user.seerr.until < Date.now()) {
+    let id = null;
+    try {
+      id = (await seerr.call('GET', `/user/jellyfin/${user.id}`)).id;
+    } catch (e) {
+      if (e.upstream !== 404 && e.upstream !== 400) throw e;
+    }
+    Object.defineProperty(user, 'seerr', { value: { id, until: Date.now() + 10 * 60000 }, configurable: true, enumerable: false });
+  }
+  if (user.seerr.id) return user.seerr.id;
+  if (user.admin) return undefined; // the owner of the API key
+  return Number(env.SEERR_USER_ID) || null;
+}
+
 
 // ---------- helpers ----------
 const refOf = (type, id) => {
@@ -66,14 +119,15 @@ const int = (v, min, max, name) => {
   return v;
 };
 
-async function decorate(items, { hideDisliked = true } = {}) {
-  const lib = await seerr.library();
+async function decorate(user, items, { hideDisliked = true } = {}) {
+  const [lib, mine] = await Promise.all([seerr.library(), jellyfin.view(user)]);
   return items
-    .filter((i) => !hideDisliked || data.ratings[i.key]?.value !== -1)
+    .filter((i) => !hideDisliked || !(user.reviews[i.key]?.stars <= 2))
     .map((i) => ({
       ...i,
       status: seerr.statusOf(lib.get(i.key)),
-      vote: data.ratings[i.key]?.value || 0,
+      stars: user.reviews[i.key]?.stars ?? null,
+      watched: !!mine.get(i.key)?.watched,
     }));
 }
 
@@ -117,19 +171,17 @@ const plainRows = {
 };
 
 function followInfo(key, media) {
-  const watched = Object.values(data.plexMatches).includes(Number(key.split(':')[1]));
-  const state = followState(key, media, data, { watched, plex: plex.ready });
+  const state = followState(key, media, data);
   return { on: isFollowed(state), state, error: data.seasonErrors[key]?.message || null };
 }
 
-async function libraryEntry(key, media) {
+async function libraryEntry(user, key, media) {
   const [type, id] = key.split(':');
   const meta = seerr.meta[key] || { key, type, id: Number(id), title: null, genres: [] };
   return {
     ...meta,
     status: seerr.statusOf(media),
-    vote: data.ratings[key]?.value || 0,
-    plexUrl: media.mediaUrl || null,
+    stars: user.reviews[key]?.stars ?? null,
     plan: planFor(key, media, data),
     follow: type === 'tv' ? followInfo(key, media) : null,
     error: data.errors[key]?.message || null,
@@ -141,7 +193,9 @@ const expose = (key) => (data.guard[key] = Date.now());
 
 // ---------- routes ----------
 const routes = {
-  'GET /api/config': async () => ({
+  'GET /api/config': async ({ user }) => ({
+    user: { name: user.name, admin: user.admin },
+    jellyfin: { url: (await jellyfin.server()).open, serverId: user.serverId },
     imageBase,
     settings: data.settings,
     services: Object.entries(SERVICES).map(([id, s]) => ({ id, name: s.name })),
@@ -170,25 +224,25 @@ const routes = {
     };
   },
 
-  'GET /api/row': async ({ q }) => {
+  'GET /api/row': async ({ q, user }) => {
     if (q.id === 'recommended') {
-      const items = await recommend(seerr, data.ratings, await seerr.library());
-      return { items: await decorate(items) };
+      const items = await recommend(seerr, { reviews: user.reviews, watched: await jellyfin.view(user), library: await seerr.library() });
+      return { items: await decorate(user, items) };
     }
     if (q.id?.startsWith('top10:')) {
       const [, service, type] = q.id.split(':');
       if (!Object.hasOwn(SERVICES, service) || (type !== 'tv' && type !== 'movie')) throw bad('Unknown row');
       const row = await top10.get(service, type, data.settings.region);
       // A chart keeps disliked titles, or its numbers would have holes.
-      return { ...row, items: await decorate(row.items, { hideDisliked: false }) };
+      return { ...row, items: await decorate(user, row.items, { hideDisliked: false }) };
     }
     if (!Object.hasOwn(plainRows, q.id || '')) throw bad('Unknown row');
     const [route, type] = plainRows[q.id];
     const { items } = await seerr.list(route, { page: 1 }, type);
-    return { items: await decorate(items) };
+    return { items: await decorate(user, items) };
   },
 
-  'GET /api/discover': async ({ q }) => {
+  'GET /api/discover': async ({ q, user }) => {
     const types = q.type === 'movie' || q.type === 'tv' ? [q.type] : ['movie', 'tv'];
     // A genre or service that only one type has rules the other type out.
     const usable = types.filter((t) => (!q.genre || q[`genre_${t}`]) && (!q.service || q[`service_${t}`]));
@@ -200,29 +254,32 @@ const routes = {
       for (const p of pages) if (p.items[i]) items.push(p.items[i]);
     }
     const page = Number(q.page) || 1;
-    return { items: await decorate(items), more: pages.some((p) => p.totalPages > page) };
+    return { items: await decorate(user, items), more: pages.some((p) => p.totalPages > page) };
   },
 
-  'GET /api/search': async ({ q }) => {
+  'GET /api/search': async ({ q, user }) => {
     if (!q.q?.trim()) return { items: [], more: false };
     const page = Math.max(1, Number(q.page) || 1);
     const r = await seerr.list('/search', { query: q.q.trim().slice(0, 200), page });
-    return { items: await decorate(r.items, { hideDisliked: false }), more: r.totalPages > page };
+    return { items: await decorate(user, r.items, { hideDisliked: false }), more: r.totalPages > page };
   },
 
-  'GET /api/title': async ({ q }) => {
+  'GET /api/title': async ({ q, user }) => {
     const { type, id, key } = refOf(q.type, q.id);
     const [d, lib] = await Promise.all([seerr.details(type, id), seerr.library()]);
-    const [item] = await decorate([normalize(d, type)], { hideDisliked: false });
+    const [item] = await decorate(user, [normalize(d, type)], { hideDisliked: false });
     const similar = await seerr
       .list(`/${type}/${id}/recommendations`, { page: 1 }, type)
-      .then((r) => decorate(r.items.slice(0, 12)))
+      .then((r) => decorate(user, r.items.slice(0, 12)))
       .catch(() => []);
     const media = lib.get(key);
     const seasonStatus = Object.fromEntries((media?.seasons || []).map((s) => [s.seasonNumber, seerr.statusOf(s)]));
     const trailer = (d.relatedVideos || []).find((v) => v.type === 'Trailer' && v.site === 'YouTube');
     return {
       ...item,
+      review: user.reviews[key]?.text || '',
+      rank: user.order.indexOf(key) + 1 || null,
+      jellyfinId: (await jellyfin.view(user)).get(key)?.itemId || null,
       tagline: d.tagline || '',
       genreNames: (d.genres || []).map((g) => g.name),
       runtime: d.runtime || d.episodeRunTime?.[0] || null,
@@ -237,31 +294,63 @@ const routes = {
           status: seasonStatus[s.seasonNumber] || null,
         })),
       follow: type === 'tv' ? followInfo(key, media) : null,
-      library: media && isStored(media) ? await libraryEntry(key, media) : null,
+      library: media && isStored(media) ? await libraryEntry(user, key, media) : null,
       similar,
     };
   },
 
-  'POST /api/rate': async ({ body }) => {
+  'POST /api/review': async ({ body, user }) => {
     const { type, id, key } = refOf(body.type, body.id);
-    if (![1, 0, -1].includes(body.value)) throw bad('Rating must be 1, 0 or -1');
-    if (body.value) {
-      const item = await seerr.title(type, id);
-      data.ratings[key] = { value: body.value, at: Date.now(), item };
+    const loved = lovedByAnyone(data, key);
+    if (body.stars === null) {
+      delete user.reviews[key];
+      unplace(user, key);
     } else {
-      delete data.ratings[key];
+      const stars = int(body.stars, 0, 5, 'Stars');
+      const text = String(body.text ?? '').trim();
+      if (text.length > 5000) throw bad('Keep the review under 5,000 characters');
+      const item = await seerr.title(type, id);
+      user.reviews[key] = { stars, text, at: user.reviews[key]?.at || Date.now(), item };
     }
-    if (body.value !== 1) expose(key);
+    if (loved && !lovedByAnyone(data, key)) expose(key);
     store.save();
-    return { vote: body.value };
+    return { stars: body.stars, review: user.reviews[key]?.text || '' };
   },
 
-  'GET /api/ratings': async () => {
-    const all = Object.values(data.ratings).sort((a, b) => b.at - a.at);
-    return { items: await decorate(all.map((r) => r.item), { hideDisliked: false }) };
+  'GET /api/reviews': async ({ user }) => {
+    const place = new Map(user.order.map((key, i) => [key, i + 1]));
+    const list = Object.entries(user.reviews);
+    const items = await decorate(user, list.map(([, r]) => r.item), { hideDisliked: false });
+    const mine = await jellyfin.view(user);
+    const recent = [...mine].filter(([k, w]) => w.watched && !user.reviews[k]).sort((a, b) => b[1].at - a[1].at).slice(0, 12);
+    const refs = recent.map(([k]) => ({ key: k, type: k.split(':')[0], id: Number(k.split(':')[1]) }));
+    await seerr.titles(refs);
+    return {
+      items: items.map((i, n) => ({ ...i, review: list[n][1].text, at: list[n][1].at, rank: place.get(i.key) || null })),
+      unranked: unranked(user).length,
+      suggestions: await decorate(user, refs.map((x) => seerr.meta[x.key]).filter(Boolean)),
+    };
   },
 
-  'POST /api/request': async ({ body }) => {
+  'GET /api/rank': async ({ user }) => rankView(user),
+  'POST /api/rank': async ({ user, body }) => {
+    if (typeof body.better !== 'boolean') throw bad('Pick one of the two');
+    const placed = answer(user, String(body.key), String(body.against), body.better);
+    const title = placed && user.reviews[placed.key].item.title;
+    return { ...rankView(user), placed: placed && { title, rank: placed.rank } };
+  },
+  'POST /api/rank/undo': async ({ user }) => {
+    undo(user);
+    return rankView(user);
+  },
+  'POST /api/rank/again': async ({ user, body }) => {
+    const { key } = refOf(body.type, body.id);
+    unplace(user, key);
+    store.save();
+    return { unranked: unranked(user).length };
+  },
+
+  'POST /api/request': async ({ body, user }) => {
     const { type, id } = refOf(body.type, body.id);
     const payload = { mediaType: type, mediaId: id, is4k: false };
     if (type === 'tv') {
@@ -271,16 +360,29 @@ const routes = {
       }
       payload.seasons = s;
     }
-    await seerr.call('POST', '/request', { body: payload, asUser: true });
+    const userId = await seerrUser(user);
+    if (userId === null) throw new HttpError(403, "Your Jellyfin account isn't in Seerr yet. Ask the admin to import it under Users in Seerr.");
+    await seerr.call('POST', '/request', { body: payload, userId });
     seerr.forgetLibrary();
     const lib = await seerr.library().catch(() => null);
     return { status: seerr.statusOf(lib?.get(`${type}:${id}`)) || 'requested' };
   },
 
+  // Ends this account's sign-in on every device that uses this page.
+  'POST /api/logout': async ({ user }) => {
+    await jellyfin.signOut(user);
+    user.token = null;
+    store.save();
+    return { ok: true };
+  },
+
   'GET /api/progress': () => progress.get(),
 
-  'GET /api/requests': async () => {
-    const r = await seerr.call('GET', '/request', { query: { take: 40, skip: 0, sort: 'added', filter: 'all' } });
+  'GET /api/requests': async ({ user }) => {
+    // Seerr itself limits people without extra rights to their own downloads.
+    const userId = await seerrUser(user);
+    if (userId === null) return { items: [] };
+    const r = await seerr.call('GET', '/request', { query: { take: 40, skip: 0, sort: 'added', filter: 'all' }, userId });
     const list = r.results.filter((x) => x.media);
     await seerr.titles(list.map((x) => ({ type: x.type, id: x.media.tmdbId })));
     const lib = await seerr.library();
@@ -292,8 +394,8 @@ const routes = {
         const status = seerr.statusOf(media);
         const label =
           decision[x.status] ||
-          { available: 'In your library', partial: 'Partly in your library', downloading: 'Approved, not in your library yet' }[status] ||
-          (media.status === 7 ? 'Deleted since' : 'Approved');
+          { available: 'In your library', partial: 'Partly in your library', downloading: 'Not in your library yet' }[status] ||
+          (media.status === 7 ? 'Deleted since' : 'Not in your library yet');
         return {
           ...(seerr.meta[key] || { key, type: x.type, id: x.media.tmdbId, title: 'Unknown title' }),
           status,
@@ -305,13 +407,13 @@ const routes = {
     };
   },
 
-  'GET /api/library': async ({ q }) => {
+  'GET /api/library': async ({ q, user }) => {
     const lib = await seerr.library();
     const stored = [...lib].filter(([, m]) => isStored(m));
     const limit = 60;
     const offset = Math.max(0, Number(q.offset) || 0);
     const needle = (q.q || '').trim().toLowerCase();
-    let entries = await Promise.all(stored.map(([k, m]) => libraryEntry(k, m)));
+    let entries = await Promise.all(stored.map(([k, m]) => libraryEntry(user, k, m)));
     const unnamed = entries.filter((e) => !e.title).length;
     if (q.type === 'movie' || q.type === 'tv') entries = entries.filter((e) => e.type === q.type);
     if (needle) entries = entries.filter((e) => e.title?.toLowerCase().includes(needle));
@@ -333,7 +435,7 @@ const routes = {
     return { items: page, total: entries.length, unnamed, log: data.log.slice(0, 20) };
   },
 
-  'POST /api/keep': async ({ body }) => {
+  'POST /api/keep': async ({ body, user }) => {
     const { key } = refOf(body.type, body.id);
     if (typeof body.keep !== 'boolean') throw bad('keep must be true or false');
     if (body.keep) data.keep[key] = true;
@@ -342,16 +444,16 @@ const routes = {
       expose(key);
     }
     store.save();
-    return entryFor(key);
+    return entryFor(user, key);
   },
 
-  'POST /api/days': async ({ body }) => {
+  'POST /api/days': async ({ body, user }) => {
     const { key } = refOf(body.type, body.id);
     if (body.days === null) delete data.days[key];
     else data.days[key] = int(body.days, 1, 3650, 'Days');
     expose(key);
     store.save();
-    return entryFor(key);
+    return entryFor(user, key);
   },
 
   'POST /api/follow': async ({ body }) => {
@@ -377,8 +479,6 @@ const routes = {
       log: data.seasonLog.slice(0, 20),
       errors: Object.values(data.seasonErrors),
       checkedAt: data.seasonCheckedAt || null,
-      plex: plex.ready,
-      plexError: watcher.plexError || null,
       following: Object.keys(data.shows).length,
       profiles: [],
       sonarrError: null,
@@ -448,9 +548,17 @@ const routes = {
   },
 };
 
-async function entryFor(key) {
+function rankView(user) {
+  const q = question(user);
+  store.save();
+  const show = (key) => ({ ...user.reviews[key].item, stars: user.reviews[key].stars, review: user.reviews[key].text });
+  const ranked = user.order.length;
+  return q ? { ...q, ranked, item: show(q.key), other: show(q.against) } : { done: true, ranked, canUndo: !!user.placed };
+}
+
+async function entryFor(user, key) {
   const media = (await seerr.library()).get(key);
-  return media ? libraryEntry(key, media) : { key };
+  return media ? libraryEntry(user, key, media) : { key };
 }
 
 function readCleanup(c) {
@@ -494,6 +602,9 @@ async function readBody(req) {
   throw bad('Send a JSON object');
 }
 
+// These affect everyone's files, so they are for Jellyfin admins.
+const adminOnly = new Set(['POST /api/keep', 'POST /api/days', 'POST /api/follow', 'POST /api/settings', 'POST /api/cleanup/preview', 'GET /api/seasons']);
+
 async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');
   const send = (status, value, headers = {}) => {
@@ -509,22 +620,18 @@ async function handle(req, res) {
     if (url.pathname === '/health') return send(200, { ok: true });
     const id = `${req.method} ${url.pathname}`;
     if (id === 'POST /api/login') {
-      const body = await readBody(req);
-      misses = misses.filter((t) => t > Date.now() - 15 * 60000);
-      if (misses.length >= 20) throw new HttpError(429, 'Too many wrong passwords. Try again in 15 minutes.');
-      if (!same(body.password || '', env.APP_PASSWORD)) {
-        misses.push(Date.now());
-        throw new HttpError(401, 'That password is not right.');
-      }
-      const until = String(Date.now() + 8 * WEEK);
+      const user = await signIn(await readBody(req));
+      const pass = `${user.id}.${Date.now() + 8 * WEEK}`;
       return send(200, { ok: true }, {
-        'Set-Cookie': `session=${until}.${sign(until)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${(8 * WEEK) / 1000}`,
+        'Set-Cookie': `session=${pass}.${sign(pass)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${(8 * WEEK) / 1000}`,
       });
     }
     if (!Object.hasOwn(routes, id)) throw new HttpError(404, 'Not found');
-    if (!signedIn(req)) throw new HttpError(401, 'Sign in first');
+    const user = signedIn(req);
+    if (!user) throw new HttpError(401, 'Sign in first');
+    if (adminOnly.has(id) && !user.admin) throw new HttpError(403, 'Only a Jellyfin admin can change this.');
     const q = Object.fromEntries(url.searchParams);
-    send(200, await routes[id]({ q, body: req.method === 'POST' ? await readBody(req) : null }));
+    send(200, await routes[id]({ q, user, body: req.method === 'POST' ? await readBody(req) : null }));
   } catch (e) {
     const known = e instanceof HttpError || e instanceof SeerrError;
     if (!known) console.error(e);
@@ -542,6 +649,8 @@ http.createServer(handle).listen(port, env.HOST || '0.0.0.0', () => {
 // Hourly: apply the deletion rules, and learn the names of new library titles.
 async function background() {
   try {
+    // Learns what people have watched, before the new season check uses it.
+    await Promise.all(Object.values(data.users).filter((u) => u.token).map((u) => jellyfin.view(u)));
     await cleaner.run();
     if (Date.now() - data.seasonCheckedAt > 6 * 3600000 || env.CHECK_MINUTES) await watcher.run();
     const lib = await seerr.library();

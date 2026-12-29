@@ -7,7 +7,7 @@ services:
     ports:
       - "5056:5056"
     extra_hosts:
-      # Lets the container reach Seerr, Sonarr and Plex on this machine.
+      # Lets the container reach Seerr, Sonarr, Radarr and Jellyfin on this machine.
       - "host.docker.internal:host-gateway"
     volumes:
       - discover-data:/data

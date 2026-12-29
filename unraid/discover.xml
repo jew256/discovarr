@@ -8,7 +8,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/OWNER/REPO/issues</Support>
   <Project>https://github.com/OWNER/REPO</Project>
-  <Overview>Find, rate and request movies and shows through your existing Seerr, with automatic new seasons and optional auto-delete.</Overview>
+  <Overview>Find, review, rank and download movies and shows through your existing Seerr, with Jellyfin sign-in, with automatic new seasons and optional auto-delete.</Overview>
   <Category>MediaApp:Other</Category>
   <WebUI>http://[IP]:[PORT:5056]/</WebUI>
   <ExtraParams>--user 99:100 --add-host=host.docker.internal:host-gateway</ExtraParams>
@@ -16,10 +16,9 @@
   <Config Name="App data" Target="/data" Default="/mnt/user/appdata/discover" Mode="rw" Description="Your ratings, keep marks and settings." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/discover</Config>
   <Config Name="Seerr address" Target="SEERR_URL" Default="http://host.docker.internal:5055" Description="Change the port if yours is different. If Seerr has its own IP address, use that instead." Type="Variable" Display="always" Required="true" Mask="false">http://host.docker.internal:5055</Config>
   <Config Name="Seerr API key" Target="SEERR_API_KEY" Default="" Description="In Seerr: Settings, General." Type="Variable" Display="always" Required="true" Mask="true"/>
-  <Config Name="Page password" Target="APP_PASSWORD" Default="" Description="You choose this. It is what you type to open the page." Type="Variable" Display="always" Required="true" Mask="true"/>
-  <Config Name="Plex address" Target="PLEX_URL" Default="" Description="Optional, for your watch history. For example http://host.docker.internal:32400" Type="Variable" Display="always" Required="false" Mask="false"/>
-  <Config Name="Plex token" Target="PLEX_TOKEN" Default="" Description="Optional, for your watch history." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="Jellyfin address" Target="JELLYFIN_URL" Default="http://host.docker.internal:8096" Description="Everyone signs in with their Jellyfin account. If Jellyfin has its own IP address, use that instead." Type="Variable" Display="always" Required="true" Mask="false">http://host.docker.internal:8096</Config>
+  <Config Name="Jellyfin public address" Target="JELLYFIN_PUBLIC_URL" Default="" Description="Optional. The address you open Jellyfin with, if it differs from the one above." Type="Variable" Display="always" Required="false" Mask="false"/>
   <Config Name="Sonarr address" Target="SONARR_URL" Default="" Description="Only if the page's Settings say it can't use Sonarr. For example http://host.docker.internal:8989" Type="Variable" Display="advanced" Required="false" Mask="false"/>
-  <Config Name="Radarr address" Target="RADARR_URL" Default="" Description="Only if the Requests page says it can't use Radarr. For example http://host.docker.internal:7878" Type="Variable" Display="advanced" Required="false" Mask="false"/>
-  <Config Name="Seerr user number" Target="SEERR_USER_ID" Default="" Description="Only to make requests as another Seerr user." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Radarr address" Target="RADARR_URL" Default="" Description="Only if the Downloads page says it can't use Radarr. For example http://host.docker.internal:7878" Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Seerr user number" Target="SEERR_USER_ID" Default="" Description="Optional. Used for Jellyfin users who have no Seerr account. Without it, only admins and Seerr users can download." Type="Variable" Display="advanced" Required="false" Mask="false"/>
 </Container>

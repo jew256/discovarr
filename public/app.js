@@ -2,7 +2,8 @@ const $ = (s) => document.querySelector(s);
 const main = $('#main');
 const sheet = $('#sheet');
 const filterBox = $('#filters');
-const modals = [sheet, filterBox];
+const reviewBox = $('#review');
+const modals = [sheet, filterBox, reviewBox];
 let config;
 
 // Builds elements with text only, so titles can never inject markup.
@@ -40,7 +41,7 @@ let toastTimer;
 function toast(text) {
   const t = $('#toast');
   // An open dialog covers the page, so the message has to sit inside it.
-  (modals.find((d) => d.open) || document.body).append(t);
+  (openStack.at(-1) || document.body).append(t);
   t.textContent = text;
   t.classList.add('on');
   clearTimeout(toastTimer);
@@ -65,7 +66,7 @@ const inDays = (ms) => {
 };
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const kind = (i) => (i.type === 'movie' ? 'Movie' : 'Show');
-const STATUS = { requested: 'Requested', downloading: 'On its way', partial: 'Partly in library', available: 'In library', blocklisted: 'Blocked in Seerr' };
+const STATUS = { requested: 'Waiting for approval', downloading: 'Downloading', partial: 'Partly in library', available: 'In library', blocklisted: 'Blocked in Seerr' };
 
 // ---------- download progress ----------
 // Any element made by progressSlot() is filled in while its title is downloading.
@@ -78,17 +79,23 @@ const progressSlot = (key, full = false) => {
   fillSlot(el);
   return el;
 };
-const timeLeft = (s) => {
+const duration = (s) => {
   if (s === null || s === undefined) return '';
-  if (s < 60) return 'under a minute left';
-  if (s < 3600) return `${Math.round(s / 60)} min left`;
-  if (s < 172800) return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min left`;
-  return `${Math.round(s / 86400)} days left`;
+  if (s < 60) return 'under 1 min';
+  if (s < 3600) return `${Math.round(s / 60)} min`;
+  if (s < 172800) return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+  return `${Math.round(s / 86400)} days`;
 };
 const gb = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
-const progressText = (p) => [p.state === 'problem' && p.parts?.length > 1
-  ? `${p.percent}%, problem with ${p.parts.filter((x) => x.state === 'problem').length} of ${p.parts.length} downloads`
-  : p.state === 'downloading' ? `${p.percent}%` : p.state === 'importing' ? p.stateText : `${p.stateText}, ${p.percent}%`, timeLeft(p.seconds)].filter(Boolean).join(', ');
+// The bar shows how far along it is, so the words only say what remains.
+function progressText(p) {
+  if (p.state === 'importing') return p.stateText;
+  const remaining = `${[duration(p.seconds), gb(p.left)].filter(Boolean).join(', ')} left`;
+  if (p.state === 'downloading') return remaining;
+  const failed = p.parts?.filter((x) => x.state === 'problem').length;
+  const what = p.state === 'problem' && p.parts?.length > 1 ? `Problem with ${failed} of ${p.parts.length} downloads` : p.stateText;
+  return `${what}, ${remaining}`;
+}
 const bar = (p, label) => h('div', { className: `bar ${p.state}`, role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(p.percent), 'aria-label': label }, h('i', { style: `width:${p.percent}%` }));
 
 function fillSlot(el) {
@@ -99,10 +106,9 @@ function fillSlot(el) {
   if (!p) return el.replaceChildren();
   const tone = p.state === 'problem' ? 'warn' : 'note';
   if (!el.dataset.full) return el.replaceChildren(bar(p, 'Download progress'), h('p', { className: tone, title: p.message }, progressText(p)));
-  const client = p.parts.find((x) => x.client)?.client;
   el.replaceChildren(
     bar(p, 'Download progress'),
-    h('p', { className: tone }, `${progressText(p)}. ${gb(p.size - p.left)} of ${gb(p.size)}${client ? ` in ${client}` : ''}.`),
+    h('p', { className: tone }, progressText(p)),
     p.message ? h('p', { className: 'warn' }, p.message) : '',
     p.parts.length > 1 ? h('ul', { className: 'plain parts' }, p.parts.map((x) => h('li', {}, h('span', {}, x.label || 'Download'), bar(x, x.label), h('span', { className: x.state === 'problem' ? 'warn' : 'note' }, progressText(x))))) : '');
 }
@@ -119,7 +125,7 @@ async function poll() {
       document.querySelectorAll(slots).forEach(fillSlot);
       if (Object.keys(downloads).length) next = 5000;
       // Something finished or left the queue, so its line on Requests is out of date.
-      if (before.some((k) => !downloads[k]) && location.hash === '#/requests' && !modals.some((d) => d.open)) requests().catch(() => {});
+      if (before.some((k) => !downloads[k]) && location.hash === '#/downloads' && !modals.some((d) => d.open)) downloadsPage().catch(() => {});
     } catch {
       // The pages show their own errors; the next round tries again.
     }
@@ -130,39 +136,70 @@ async function poll() {
 document.addEventListener('visibilitychange', () => !document.hidden && poll());
 
 // ---------- cards ----------
-const THUMB = 'M7 11v9H3v-9h4Zm0 0 4-8c1.7 0 3 1.3 3 3v3h5.2a2 2 0 0 1 2 2.3l-1.2 7a2 2 0 0 1-2 1.7H7';
-function voteButtons(item, after) {
-  const make = (value, label) => {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('aria-hidden', 'true');
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', THUMB);
-    if (value < 0) path.setAttribute('transform', 'rotate(180 12 12)');
-    svg.append(path);
-    return h('button', {
-      className: `vote ${value > 0 ? 'up' : 'down'}`,
-      'aria-pressed': String(item.vote === value),
-      'aria-label': `${label} ${item.title}`,
-      title: label,
-      onclick: (e) => attempt(e.currentTarget, async () => {
-        const next = item.vote === value ? 0 : value;
-        await api('rate', { type: item.type, id: item.id, value: next });
-        item.vote = next;
-        buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(next === (i ? -1 : 1))));
-        after?.(next);
-      }),
-    }, svg);
+const starText = (n) => '★★★★★'.slice(0, n) + '☆☆☆☆☆'.slice(n);
+const starsLabel = (n) => (n === 1 ? '1 star' : `${n} stars`);
+const starRow = (n) => h('span', { className: 'stars', role: 'img', 'aria-label': `${n} out of 5 stars` }, starText(n));
+
+// Shows this person's stars and opens the review popup.
+function rateButton(item, after) {
+  const b = h('button', { className: 'rate', onclick: () => openReview(item, (r) => { paint(); after?.(r); }) });
+  const paint = () => {
+    const rated = item.stars !== null && item.stars !== undefined;
+    b.textContent = rated ? `★ ${item.stars}` : '☆ Rate';
+    b.classList.toggle('on', rated);
+    b.setAttribute('aria-label', rated ? `Your rating for ${item.title}: ${starsLabel(item.stars)}. Change it` : `Rate ${item.title}`);
   };
-  const buttons = [make(1, 'Like'), make(-1, 'Dislike')];
-  return buttons;
+  paint();
+  return b;
+}
+
+async function openReview(item, after) {
+  const rated = item.stars !== null && item.stars !== undefined;
+  // Cards don't carry the written text, so fetch it before it could be overwritten.
+  let text = item.review;
+  if (rated && text === undefined) {
+    try {
+      text = (await api(`title?${query({ type: item.type, id: item.id })}`)).review;
+    } catch (e) {
+      return toast(e.message);
+    }
+  }
+  const word = h('p', { className: 'note', 'aria-live': 'polite' }, rated ? starsLabel(item.stars) : 'Pick 0 to 5 stars');
+  let stars = rated ? item.stars : null;
+  const radios = [0, 1, 2, 3, 4, 5].map((n) => {
+    const input = h('input', { type: 'radio', name: 'stars', value: String(n), checked: stars === n, 'aria-label': starsLabel(n), onchange: () => { stars = n; paint(); } });
+    return h('label', { className: n ? 'star' : 'star zero' }, input, h('span', { 'aria-hidden': 'true' }, n ? '★' : '0'));
+  });
+  const save = h('button', { type: 'submit', className: 'main' }, 'Save');
+  const paint = () => {
+    radios.forEach((l, n) => l.classList.toggle('lit', stars !== null && (n ? n <= stars : stars === 0)));
+    if (stars !== null) word.textContent = starsLabel(stars);
+    save.disabled = stars === null;
+  };
+  const area = h('textarea', { name: 'text', rows: 5, maxLength: 5000, value: text || '', placeholder: 'What did you think? You can leave this empty.', 'aria-label': 'Your review' });
+  const send = async (value) => {
+    const res = await api('review', { type: item.type, id: item.id, stars: value, text: area.value });
+    Object.assign(item, { stars: res.stars, review: res.review });
+    reviewBox.close();
+    toast(value === null ? 'Rating removed' : `Saved ${starsLabel(value)} for ${item.title}`);
+    after?.(res);
+  };
+  reviewBox.replaceChildren(
+    h('div', { className: 'filter-head' }, h('h2', {}, item.title), h('button', { type: 'button', onclick: () => reviewBox.close() }, 'Close')),
+    h('form', { onsubmit: (e) => { e.preventDefault(); attempt(save, () => send(stars)); } },
+      h('div', { className: 'review-body' }, h('div', { className: 'star-pick', role: 'radiogroup', 'aria-label': 'Stars' }, radios), word, area),
+      h('div', { className: 'filter-foot' },
+        rated ? h('button', { type: 'button', onclick: (e) => attempt(e.currentTarget, () => send(null)) }, 'Remove rating') : h('span', {}),
+        save)));
+  paint();
+  openModal(reviewBox);
 }
 
 function requestButton(item, className = 'get') {
   const b = h('button', { className });
   const paint = () => {
     const open = !item.status || (item.type === 'tv' && item.status === 'partial');
-    b.textContent = !item.status ? 'Request' : item.status === 'partial' && item.type === 'tv' ? 'Get more' : STATUS[item.status];
+    b.textContent = !item.status ? 'Download' : item.status === 'partial' && item.type === 'tv' ? 'Download more' : STATUS[item.status];
     b.disabled = !open;
   };
   b.addEventListener('click', async () => {
@@ -171,7 +208,7 @@ function requestButton(item, className = 'get') {
     b.disabled = true;
     try {
       item.status = (await api('request', { type: item.type, id: item.id })).status;
-      toast(`Requested ${item.title}`);
+      toast(item.status === 'requested' ? `${item.title} is waiting for approval` : `Downloading ${item.title}`);
       poll();
     } catch (e) {
       toast(e.message);
@@ -194,7 +231,7 @@ function poster(item, { size = 'w342', button = true, badge = true } = {}) {
 }
 
 function card(item) {
-  const facts = [item.year, kind(item), item.votes >= 10 && item.rating ? `${item.rating.toFixed(1)}/10` : null].filter(Boolean).join(', ');
+  const facts = [item.year, kind(item), item.votes >= 10 && item.rating ? `${item.rating.toFixed(1)}/10` : null, item.watched ? 'watched' : null].filter(Boolean).join(', ');
   const el = h('article', { className: 'card' });
   const body = h('div', {});
   if (item.unmatched) {
@@ -207,7 +244,7 @@ function card(item) {
       h('p', { className: 'name' }, item.title),
       h('p', { className: 'note' }, facts),
       item.reason ? h('p', { className: 'note' }, item.reason) : '',
-      h('div', { className: 'acts' }, ...voteButtons(item), requestButton(item)));
+      h('div', { className: 'acts' }, rateButton(item), requestButton(item)));
   }
   if (item.rank) el.append(h('div', { className: `rank${item.rank > 9 ? ' wide' : ''}`, 'aria-label': `Number ${item.rank}` }, String(item.rank)));
   el.append(body);
@@ -298,21 +335,27 @@ function pagedGrid(fetchPage, empty) {
 }
 
 // ---------- popups ----------
+const openStack = [];
+const depth = () => history.state?.modal || 0;
 function openModal(d) {
   if (d.open) return;
   d.showModal();
+  openStack.push(d);
   // Gives the phone's Back button something to close.
-  if (!history.state?.sheet) history.pushState({ sheet: true }, '');
+  if (depth() < openStack.length) history.pushState({ modal: openStack.length }, '');
 }
-const closeModals = () => modals.forEach((d) => d.open && d.close());
+const closeModals = (keep = 0) => {
+  for (const d of openStack.slice(keep).reverse()) d.close();
+};
 for (const d of modals) {
   d.addEventListener('click', (e) => e.target === d && d.close());
   d.addEventListener('close', () => {
-    document.body.append($('#toast'));
-    if (history.state?.sheet) history.back();
+    openStack.splice(openStack.indexOf(d), 1);
+    (openStack.at(-1) || document.body).append($('#toast'));
+    if (depth() > openStack.length) history.back();
   });
 }
-addEventListener('popstate', () => !history.state?.sheet && closeModals());
+addEventListener('popstate', () => closeModals(depth()));
 
 // Puts a page's filters in the popup and returns the button that opens it.
 function filterButton(form, clear) {
@@ -346,7 +389,7 @@ async function discover() {
   const form = h('form', { className: 'filters', 'aria-label': 'Filters', onsubmit: (e) => e.preventDefault() });
   let f = { genres: [], services: [] };
   const rows = () => [
-    row('recommended', 'Recommended for you', { empty: 'Like a few titles below and your recommendations appear here.' }),
+    row('recommended', 'Recommended for you', { empty: 'Rate a few titles below and your recommendations appear here.' }),
     ...config.settings.services.map((id) => {
       const s = config.services.find((x) => x.id === id);
       return row(`top10:${id}:tv`, `Top 10 shows on ${s.name}`, { ranked: true });
@@ -394,20 +437,105 @@ async function discover() {
 }
 
 async function forYou() {
-  const recs = h('div', {}, h('p', { className: 'note' }, 'Loading'));
-  const rated = h('div', { className: 'section' });
-  main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, 'Recommended for you')), recs, rated);
-  const [r, mine] = await Promise.all([api(`row?${query({ id: 'recommended' })}`), api('ratings')]);
-  recs.replaceChildren(r.items.length
-    ? h('div', { className: 'grid' }, r.items.map(card))
-    : h('p', { className: 'note' }, mine.items.some((i) => i.vote === 1)
-      ? 'Nothing new to suggest yet. Like a few more titles to widen the search.'
-      : 'Like a few movies or shows on the Discover page and your recommendations appear here.'));
-  for (const [v, title] of [[1, 'Liked'], [-1, 'Disliked']]) {
-    const items = mine.items.filter((i) => i.vote === v);
-    if (items.length) rated.append(h('h2', {}, `${title} (${items.length})`), h('div', { className: 'grid' }, items.map(card)));
-  }
+  const r = await api(`row?${query({ id: 'recommended' })}`);
+  main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, `Recommended for ${config.user.name}`)),
+    r.items.length ? h('div', { className: 'grid' }, r.items.map(card))
+      : h('p', { className: 'note' }, 'Nothing to suggest yet. Give 4 or 5 stars to a few movies or shows you love, and suggestions appear here.'));
 }
+
+const reviewView = { type: '', sort: 'rank' };
+async function reviews() {
+  const r = await api('reviews');
+  const list = h('div', {});
+  const pick = (name, label, options) => {
+    const s = h('select', { name }, options.map(([v, t]) => h('option', { value: v }, t)));
+    s.value = reviewView[name];
+    return h('label', {}, label, s);
+  };
+  const form = h('form', { className: 'filters', onsubmit: (e) => e.preventDefault() },
+    pick('type', 'Type', [['', 'All'], ['movie', 'Movies'], ['tv', 'Shows']]),
+    pick('sort', 'Sort by', [['rank', 'My ranking'], ['stars', 'Most stars'], ['newest', 'Newest review']]));
+  const filters = filterButton(form, () => {
+    Object.assign(reviewView, { type: '', sort: 'rank' });
+    for (const k in reviewView) form.elements[k].value = reviewView[k];
+    show();
+  });
+  const show = () => {
+    filters.paint([reviewView.type, reviewView.sort !== 'rank'].filter(Boolean).length);
+    const by = {
+      rank: (a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || b.at - a.at,
+      stars: (a, b) => b.stars - a.stars || (a.rank ?? 1e9) - (b.rank ?? 1e9),
+      newest: (a, b) => b.at - a.at,
+    }[reviewView.sort];
+    const items = r.items.filter((i) => !reviewView.type || i.type === reviewView.type).sort(by);
+    list.replaceChildren(items.length ? h('div', { className: 'lib' }, items.map(reviewItem))
+      : h('p', { className: 'note' }, r.items.length ? 'No reviews of this type yet.' : 'No reviews yet. Tap “Rate” on any movie or show to add one.'));
+  };
+  const reviewItem = (i) => h('div', { className: 'item' },
+    poster(i, { size: 'w154', badge: false }),
+    h('div', {},
+      h('h3', {}, i.title, i.year ? h('span', { className: 'note' }, ` ${i.year}`) : null),
+      h('p', {}, starRow(i.stars), h('span', { className: 'note' }, i.rank ? ` Ranked ${i.rank} of ${r.items.length - r.unranked}` : ' Not ranked yet')),
+      i.review ? h('p', { className: 'review-text' }, i.review) : ''),
+    h('div', { className: 'side' },
+      h('button', { onclick: () => openReview(i, () => reviews().catch((e) => toast(e.message))) }, 'Edit'),
+      i.rank && r.items.length > 1 ? h('button', { onclick: (e) => attempt(e.currentTarget, async () => {
+        await api('rank/again', { type: i.type, id: i.id });
+        location.hash = '#/rank';
+      }) }, 'Rank again') : ''));
+  form.addEventListener('change', (e) => { reviewView[e.target.name] = e.target.value; show(); });
+  const strip = h('div', { className: 'strip' }, r.suggestions.map((i) => card(i)));
+  main.replaceChildren(
+    h('div', { className: 'head' }, h('div', {}, h('h1', {}, 'My reviews'),
+      h('p', { className: 'note' }, !r.items.length ? 'Rate what you watch, then rank it.' : r.unranked ? `${plural(r.unranked, 'title')} not ranked yet.` : `All ${plural(r.items.length, 'title')} ranked.`)),
+      h('div', { className: 'tools' }, r.unranked ? h('button', { className: 'main', onclick: () => (location.hash = '#/rank') }, 'Start ranking') : '', filters.button)),
+    list,
+    r.suggestions.length ? h('section', { className: 'section' }, h('h2', {}, 'Watched, not reviewed yet'), strip, fold(strip)) : '');
+  show();
+}
+
+// ---------- ranking ----------
+let rankKeys = null;
+async function rank() {
+  const say = h('p', { className: 'note', role: 'status' });
+  const box = h('div', {});
+  main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, 'Which did you like more?'), h('div', { className: 'tools' })), box, say);
+  const tools = main.querySelector('.tools');
+  const send = async (path, body) => {
+    if (box.inert) return;
+    box.inert = true;
+    try {
+      paint(await api(path, body));
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      box.inert = false;
+    }
+  };
+  const paint = (q) => {
+    say.textContent = q.placed ? `${q.placed.title} is number ${q.placed.rank} in your ranking.` : '';
+    tools.replaceChildren(
+      h('button', { disabled: !q.canUndo, onclick: () => send('rank/undo', {}) }, 'Undo'),
+      h('button', { onclick: () => (location.hash = '#/reviews') }, q.done ? 'See my ranking' : 'Stop for now'));
+    rankKeys = null;
+    if (q.done) {
+      main.querySelector('h1').textContent = q.ranked > 1 ? 'Everything is ranked' : 'Nothing to compare yet';
+      box.replaceChildren(h('p', {}, q.ranked > 1 ? `All ${q.ranked} titles have their own place, with no ties.` : 'Rate at least two movies or shows, then come back to rank them.'));
+      return;
+    }
+    main.querySelector('h1').textContent = 'Which did you like more?';
+    const choose = (better) => send('rank', { key: q.key, against: q.against, better });
+    const side = (item, better) => h('button', { className: 'choice', onclick: () => choose(better) },
+      poster(item, { button: false }), h('span', { className: 'name' }, item.title), h('span', { className: 'note' }, [item.year, kind(item)].filter(Boolean).join(', ')), starRow(item.stars));
+    box.replaceChildren(h('div', { className: 'versus' }, side(q.item, true), side(q.other, false)));
+    rankKeys = { ArrowLeft: () => choose(true), ArrowRight: () => choose(false) };
+  };
+  paint(await api('rank'));
+}
+addEventListener('keydown', (e) => {
+  if (location.hash !== '#/rank' || openStack.length || e.target.matches('input, textarea, select')) return;
+  rankKeys?.[e.key]?.();
+});
 
 function search(q) {
   $('#search input').value = q;
@@ -422,7 +550,7 @@ function planText(e) {
   const p = e.plan;
   switch (p.state) {
     case 'kept': return ['Kept until you change it', 'good'];
-    case 'liked': return ['Kept because you liked it', 'good'];
+    case 'liked': return ['Kept because of a rating of 4 stars or more', 'good'];
     case 'unmanaged': return [`Not linked to ${e.type === 'movie' ? 'Radarr' : 'Sonarr'}, so it can't be deleted from here`, ''];
     case 'undated': return ['Seerr has no added date, so it stays', ''];
     case 'busy': return ['Downloading, so it stays for now', ''];
@@ -434,6 +562,8 @@ function planText(e) {
 
 // The keep, time limit and new season controls, shared by the library and the details.
 function controls(e, onChange) {
+  // These change files for everyone, so only Jellyfin admins get them.
+  if (!config.user.admin) return [];
   const send = async (el, path, body) => {
     const next = await attempt(el, () => api(path, { type: e.type, id: e.id, ...body }));
     if (next) Object.assign(e, next);
@@ -506,7 +636,7 @@ async function library() {
     h('div', { className: 'head' }, h('div', {}, h('h1', {}, 'Library'),
       h('p', { className: 'note' }, c.enabled
         ? `Movies are deleted after ${span(c.movieDays)}, shows after ${span(c.tvDays)}. `
-        : 'Auto-delete is off, so nothing is removed. ', h('a', { href: '#/settings' }, 'Change this'))), h('div', { className: 'tools' }, find, filters.button)),
+        : 'Auto-delete is off, so nothing is removed. ', config.user.admin ? h('a', { href: '#/settings' }, 'Change this') : '')), h('div', { className: 'tools' }, find, filters.button)),
     list);
   let ticket = 0;
   const load = async () => {
@@ -547,20 +677,27 @@ async function library() {
   await load();
 }
 
-async function requests() {
+async function downloadsPage() {
   const r = await api('requests');
-  main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, 'Requests')), h('div', { id: 'progress-errors' }),
+  main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, 'Downloads')), h('div', { id: 'progress-errors' }),
     r.items.length ? h('div', { className: 'lib' }, r.items.map((i) => h('div', { className: 'item' },
       poster(i, { size: 'w154', badge: false }),
       h('div', {}, h('h3', {}, i.title, i.year ? h('span', { className: 'note' }, ` ${i.year}`) : null),
-        h('p', { className: 'note' }, `${kind(i)}, requested ${date(Date.parse(i.at))}${i.by ? ` by ${i.by}` : ''}`),
+        h('p', { className: 'note' }, `${kind(i)}, added ${date(Date.parse(i.at))}${i.by ? ` by ${i.by}` : ''}`),
         progressSlot(i.key, true)),
       h('div', { className: 'side outcome' }, h('span', { className: { Failed: 'warn', Declined: 'warn', 'In your library': 'good' }[i.label] || '' }, i.label)))))
-      : h('p', { className: 'note' }, 'No requests yet. Anything you request shows up here.'));
+      : h('p', { className: 'note' }, 'No downloads yet. Anything you download shows up here.'));
   fillErrors();
 }
 
+function accountPanel() {
+  return h('section', { className: 'panel' }, h('h2', {}, 'Account'),
+    h('p', {}, `Signed in with Jellyfin as ${config.user.name}${config.user.admin ? ', an admin' : ''}. Your ratings, ranking and suggestions are your own.`),
+    h('div', {}, h('button', { onclick: (e) => attempt(e.currentTarget, async () => { await api('logout', {}); showLogin(); }) }, 'Sign out')));
+}
+
 async function settings() {
+  if (!config.user.admin) return main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, 'Settings')), accountPanel());
   const s = config.settings;
   const c = s.cleanup;
   const num = (name, value, min, max) => h('input', { type: 'number', name, value, min, max, required: true });
@@ -570,13 +707,13 @@ async function settings() {
   const confirm = h('div', {});
   const cleanup = h('form', { className: 'panel' },
     h('h2', {}, 'Auto-delete'),
-    h('p', { className: 'note' }, 'Removes a title from Plex, Radarr or Sonarr and your disk once it has been there for the time you set. A show is removed as a whole, and a new season restarts its clock.'),
+    h('p', { className: 'note' }, 'Removes a title from your library and your disk once it has been there for the time you set. A show is removed as a whole, and a new season restarts its clock.'),
     check('enabled', c.enabled, 'Delete old movies and shows automatically'),
     field('Delete movies after', num('movieDays', c.movieDays, 1, 3650), 'days'),
     field('Delete shows after', num('tvDays', c.tvDays, 1, 3650), 'days'),
     field('Always give notice of', num('graceDays', c.graceDays, 1, 90), 'days'),
     field('Delete at most', num('maxPerDay', c.maxPerDay, 1, 500), 'titles a day'),
-    check('keepLiked', c.keepLiked, 'Never delete titles I liked'),
+    check('keepLiked', c.keepLiked, 'Never delete titles that anyone rated 4 or 5 stars'),
     h('p', { className: 'note' }, 'To keep a single title, or give it its own limit, use the Library page.'),
     confirm,
     h('div', {}, h('button', { className: 'main' }, 'Save auto-delete')));
@@ -625,9 +762,9 @@ async function settings() {
   quality.value = String(n.minResolution);
   const seasons = h('form', { className: 'panel' },
     h('h2', {}, 'New seasons'),
-    h('p', { className: 'note' }, 'When a new season premieres, it is requested for you. Seasons that were already out are left alone. Turn single shows off on the Library page or in their details.'),
+    h('p', { className: 'note' }, 'When a new season premieres, it is downloaded for you. Seasons that were already out are left alone. Turn single shows off on the Library page or in their details.'),
     check('enabled', n.enabled, 'Download new seasons of shows in my library'),
-    check('includeWatched', n.includeWatched, 'Also for shows I watched before but no longer have'),
+    check('includeWatched', n.includeWatched, 'Also for shows that were watched before but are gone now'),
     field('Only download in', quality),
     field('Sonarr quality profile', profile),
     seasonInfo,
@@ -643,14 +780,12 @@ async function settings() {
     profile.append(...r.profiles.map((p) => h('option', { value: String(p.id) }, `${p.name} (${p.lowest === 2160 ? '4K' : `${p.lowest}p`} and up)`)));
     profile.value = n.profileId ? String(n.profileId) : '';
     const out = [];
-    if (r.sonarrError) out.push(h('p', { className: 'warn' }, `${r.sonarrError}. New seasons can't be requested until this works.`));
+    if (r.sonarrError) out.push(h('p', { className: 'warn' }, `${r.sonarrError}. New seasons can't be downloaded until this works.`));
     else if (!r.profiles.length) out.push(h('p', { className: 'warn' }, 'Sonarr has no quality profile that only accepts 1080p or better. Add one in Sonarr under Settings, Profiles.'));
     if (r.selfAdding) out.push(h('p', { className: 'soon' }, `${plural(r.selfAdding, 'show')} in Sonarr can add new seasons without this page, at whatever quality Sonarr allows. To make this page the only one doing it, set “Monitor New Seasons” to “None” for them in Sonarr.`));
-    if (r.plexError) out.push(h('p', { className: 'warn' }, r.plexError));
-    else if (!r.plex) out.push(h('p', { className: 'note' }, 'Your Plex watch history is not connected, so “watched before” means shows that used to be in your library. Add PLEX_URL and PLEX_TOKEN to use your real history.'));
     if (r.checkedAt) out.push(h('p', { className: 'note' }, `Following ${plural(r.following, 'show')}. Last checked ${new Date(r.checkedAt).toLocaleString()}.`));
     out.push(...r.errors.map((e) => h('p', { className: 'warn' }, `${e.title}: ${e.message}`)));
-    if (r.log.length) out.push(h('h3', {}, 'Requested automatically'), h('ul', { className: 'plain' }, r.log.map((l) => h('li', {}, `${l.title}, season ${l.seasons.join(', ')}, ${date(l.at)}`))));
+    if (r.log.length) out.push(h('h3', {}, 'Downloaded automatically'), h('ul', { className: 'plain' }, r.log.map((l) => h('li', {}, `${l.title}, season ${l.seasons.join(', ')}, ${date(l.at)}`))));
     seasonInfo.replaceChildren(...out);
   }).catch((e) => seasonInfo.replaceChildren(failure(e)));
 
@@ -667,10 +802,17 @@ async function settings() {
       region: charts.region.value.toUpperCase(),
     }, 'Saved.'));
   });
-  main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, 'Settings')), cleanup, seasons, charts);
+  main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, 'Settings')), accountPanel(), cleanup, seasons, charts);
 }
 
 // ---------- details ----------
+// The server may know Jellyfin by a name that only works on that machine.
+function jellyfinLink(id) {
+  const url = new URL(config.jellyfin.url);
+  if (['host.docker.internal', 'localhost', '127.0.0.1'].includes(url.hostname)) url.hostname = location.hostname;
+  return `${url.href.replace(/\/+$/, '')}/web/#/details?id=${encodeURIComponent(id)}&serverId=${encodeURIComponent(config.jellyfin.serverId)}`;
+}
+
 let opening = 0;
 async function openTitle(item) {
   const mine = ++opening;
@@ -699,26 +841,27 @@ async function openTitle(item) {
   sheet.replaceChildren(close, h('div', { className: 'sheet' },
     h('div', { className: 'sheet-top' }, poster(t, { button: false }), h('div', {},
       h('h1', {}, t.title), h('p', { className: 'note' }, facts),
-      h('div', { className: 'line' }, ...voteButtons(t), t.type === 'movie' && requestButton(t, 'main'),
-        t.library?.plexUrl && /^https?:/.test(t.library.plexUrl) && h('a', { href: t.library.plexUrl, target: '_blank', rel: 'noopener' }, 'Open in Plex'),
+      h('div', { className: 'line' }, rateButton(t), t.type === 'movie' && requestButton(t, 'main'),
+        t.jellyfinId && h('a', { href: jellyfinLink(t.jellyfinId), target: '_blank', rel: 'noopener' }, 'Open in Jellyfin'),
         t.trailer && h('a', { href: t.trailer, target: '_blank', rel: 'noopener' }, 'Watch trailer')),
       progressSlot(t.key, true),
+      t.review ? h('p', { className: 'review-text' }, t.review) : '',
       h('p', {}, t.overview || 'No description yet.'),
       t.cast.length ? h('p', { className: 'note' }, `With ${t.cast.join(', ')}`) : '',
       planLine,
-      t.follow && !t.library ? h('div', { className: 'line' }, followToggle(t)) : ''))
+      t.follow && !t.library && config.user.admin ? h('div', { className: 'line' }, followToggle(t)) : ''))
     , t.type === 'tv' && seasonPicker(t),
     t.similar.length ? h('section', {}, h('h2', {}, 'More like this'), similar, fold(similar)) : ''));
 }
 
 function seasonPicker(t) {
   const open = t.seasons.filter((s) => !s.status || s.status === 'partial');
-  const go = h('button', { className: 'main', disabled: true }, 'Pick seasons to request');
+  const go = h('button', { className: 'main', disabled: true }, 'Pick seasons to download');
   const boxes = [];
   const count = () => {
     const n = boxes.filter((b) => b.checked).length;
     go.disabled = !n || t.status === 'blocklisted';
-    go.textContent = n ? `Request ${plural(n, 'season')}` : 'Pick seasons to request';
+    go.textContent = n ? `Download ${plural(n, 'season')}` : 'Pick seasons to download';
   };
   const list = h('div', { className: 'seasons' }, t.seasons.map((s) => {
     const free = !s.status;
@@ -730,7 +873,8 @@ function seasonPicker(t) {
   go.addEventListener('click', () => attempt(go, async () => {
     const seasons = boxes.filter((b) => b.checked).map((b) => Number(b.value));
     await api('request', { type: 'tv', id: t.id, seasons });
-    toast(`Requested ${t.title}, ${plural(seasons.length, 'season')}`);
+    toast(`Downloading ${t.title}, ${plural(seasons.length, 'season')}`);
+    poll();
     boxes.filter((b) => b.checked).forEach((b) => { b.checked = false; b.disabled = true; });
   }).then(count));
   return h('section', { className: 'section', style: 'margin:0' }, h('h2', {}, 'Seasons'),
@@ -743,28 +887,31 @@ sheet.addEventListener('close', () => opening++);
 function showLogin() {
   $('#top').hidden = true;
   closeModals();
-  const pass = h('input', { type: 'password', name: 'password', autocomplete: 'current-password', required: true, 'aria-label': 'Password' });
+  downloads = {};
+  config = null;
+  const name = h('input', { name: 'name', autocomplete: 'username', autocapitalize: 'none', required: true });
+  const pass = h('input', { type: 'password', name: 'password', autocomplete: 'current-password' });
   const note = h('p', { className: 'warn', role: 'alert' });
-  main.replaceChildren(h('div', { className: 'login' }, h('h1', {}, 'Discover'), h('form', { onsubmit: (e) => {
+  main.replaceChildren(h('div', { className: 'login' }, h('h1', {}, 'Discover'), h('p', { className: 'note' }, 'Sign in with your Jellyfin account.'), h('form', { onsubmit: (e) => {
     e.preventDefault();
     attempt(e.submitter, async () => {
       try {
-        await api('login', { password: pass.value });
+        await api('login', { name: name.value, password: pass.value });
         await start();
       } catch (err) {
         note.textContent = err.message;
       }
     });
-  } }, pass, note, h('button', { className: 'main' }, 'Sign in'))));
-  pass.focus();
+  } }, h('label', {}, 'User name', name), h('label', {}, 'Password', pass), note, h('button', { className: 'main' }, 'Sign in'))));
+  name.focus();
 }
 
-const pages = { discover, foryou: forYou, library, requests, settings };
+const pages = { discover, foryou: forYou, library, reviews, rank, downloads: downloadsPage, settings };
 async function route() {
   if (!config) return;
   closeModals();
   const [, name, rest] = location.hash.split('/');
-  document.querySelectorAll('nav a').forEach((a) => (a.hash === `#/${name || 'discover'}` ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
+  document.querySelectorAll('header a').forEach((a) => (a.hash === `#/${name === 'rank' ? 'reviews' : name || 'discover'}` ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
   if (name !== 'search') $('#search input').value = '';
   window.scrollTo(0, 0);
   main.replaceChildren(h('p', { className: 'note' }, 'Loading'));
@@ -782,6 +929,7 @@ async function start() {
     if (!$('.login')) main.replaceChildren(failure(e, start));
     return;
   }
+  $('#account').textContent = config.user.name;
   $('#top').hidden = false;
   route();
   poll();
