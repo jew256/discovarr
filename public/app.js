@@ -1,0 +1,795 @@
+const $ = (s) => document.querySelector(s);
+const main = $('#main');
+const sheet = $('#sheet');
+const filterBox = $('#filters');
+const modals = [sheet, filterBox];
+let config;
+
+// Builds elements with text only, so titles can never inject markup.
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k in el && k !== 'list') el[k] = v;
+    else el.setAttribute(k, v);
+  }
+  el.append(...kids.flat().filter((x) => x !== null && x !== undefined && x !== false));
+  return el;
+}
+
+async function api(path, body) {
+  let res;
+  try {
+    res = await fetch(`/api/${path}`, body && {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new Error("Can't reach the Discover server.");
+  }
+  const out = await res.json().catch(() => ({ error: 'The server sent an unreadable answer.' }));
+  if (res.status === 401 && path !== 'login') showLogin();
+  if (!res.ok) throw new Error(out.error);
+  return out;
+}
+const query = (o) => new URLSearchParams(Object.entries(o).filter(([, v]) => v !== '' && v != null)).toString();
+
+let toastTimer;
+function toast(text) {
+  const t = $('#toast');
+  // An open dialog covers the page, so the message has to sit inside it.
+  (modals.find((d) => d.open) || document.body).append(t);
+  t.textContent = text;
+  t.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('on'), 5000);
+}
+const attempt = async (button, work) => {
+  button.disabled = true;
+  try {
+    return await work();
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    button.disabled = false;
+  }
+};
+
+const DAY = 86400000;
+const date = (ms) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+const inDays = (ms) => {
+  const n = Math.ceil((ms - Date.now()) / DAY);
+  return n <= 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`;
+};
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const kind = (i) => (i.type === 'movie' ? 'Movie' : 'Show');
+const STATUS = { requested: 'Requested', downloading: 'On its way', partial: 'Partly in library', available: 'In library', blocklisted: 'Blocked in Seerr' };
+
+// ---------- download progress ----------
+// Any element made by progressSlot() is filled in while its title is downloading.
+let downloads = {};
+let downloadErrors = [];
+const fillErrors = () => $('#progress-errors')?.replaceChildren(...downloadErrors.map((e) => h('p', { className: 'warn' }, `${e}. Progress may be missing or late.`)));
+const slots = '[data-progress]';
+const progressSlot = (key, full = false) => {
+  const el = h('div', { className: 'progress', 'data-progress': key, 'data-full': full ? '1' : null });
+  fillSlot(el);
+  return el;
+};
+const timeLeft = (s) => {
+  if (s === null || s === undefined) return '';
+  if (s < 60) return 'under a minute left';
+  if (s < 3600) return `${Math.round(s / 60)} min left`;
+  if (s < 172800) return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min left`;
+  return `${Math.round(s / 86400)} days left`;
+};
+const gb = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
+const progressText = (p) => [p.state === 'problem' && p.parts?.length > 1
+  ? `${p.percent}%, problem with ${p.parts.filter((x) => x.state === 'problem').length} of ${p.parts.length} downloads`
+  : p.state === 'downloading' ? `${p.percent}%` : p.state === 'importing' ? p.stateText : `${p.stateText}, ${p.percent}%`, timeLeft(p.seconds)].filter(Boolean).join(', ');
+const bar = (p, label) => h('div', { className: `bar ${p.state}`, role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(p.percent), 'aria-label': label }, h('i', { style: `width:${p.percent}%` }));
+
+function fillSlot(el) {
+  const p = downloads[el.dataset.progress];
+  const print = JSON.stringify(p) || '';
+  if (el.print === print) return;
+  el.print = print;
+  if (!p) return el.replaceChildren();
+  const tone = p.state === 'problem' ? 'warn' : 'note';
+  if (!el.dataset.full) return el.replaceChildren(bar(p, 'Download progress'), h('p', { className: tone, title: p.message }, progressText(p)));
+  const client = p.parts.find((x) => x.client)?.client;
+  el.replaceChildren(
+    bar(p, 'Download progress'),
+    h('p', { className: tone }, `${progressText(p)}. ${gb(p.size - p.left)} of ${gb(p.size)}${client ? ` in ${client}` : ''}.`),
+    p.message ? h('p', { className: 'warn' }, p.message) : '',
+    p.parts.length > 1 ? h('ul', { className: 'plain parts' }, p.parts.map((x) => h('li', {}, h('span', {}, x.label || 'Download'), bar(x, x.label), h('span', { className: x.state === 'problem' ? 'warn' : 'note' }, progressText(x))))) : '');
+}
+
+let pollTimer;
+async function poll() {
+  clearTimeout(pollTimer);
+  let next = 30000;
+  if (config && !document.hidden) {
+    try {
+      const before = Object.keys(downloads);
+      ({ items: downloads, errors: downloadErrors } = await api('progress'));
+      fillErrors();
+      document.querySelectorAll(slots).forEach(fillSlot);
+      if (Object.keys(downloads).length) next = 5000;
+      // Something finished or left the queue, so its line on Requests is out of date.
+      if (before.some((k) => !downloads[k]) && location.hash === '#/requests' && !modals.some((d) => d.open)) requests().catch(() => {});
+    } catch {
+      // The pages show their own errors; the next round tries again.
+    }
+  }
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, next);
+}
+document.addEventListener('visibilitychange', () => !document.hidden && poll());
+
+// ---------- cards ----------
+const THUMB = 'M7 11v9H3v-9h4Zm0 0 4-8c1.7 0 3 1.3 3 3v3h5.2a2 2 0 0 1 2 2.3l-1.2 7a2 2 0 0 1-2 1.7H7';
+function voteButtons(item, after) {
+  const make = (value, label) => {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', THUMB);
+    if (value < 0) path.setAttribute('transform', 'rotate(180 12 12)');
+    svg.append(path);
+    return h('button', {
+      className: `vote ${value > 0 ? 'up' : 'down'}`,
+      'aria-pressed': String(item.vote === value),
+      'aria-label': `${label} ${item.title}`,
+      title: label,
+      onclick: (e) => attempt(e.currentTarget, async () => {
+        const next = item.vote === value ? 0 : value;
+        await api('rate', { type: item.type, id: item.id, value: next });
+        item.vote = next;
+        buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(next === (i ? -1 : 1))));
+        after?.(next);
+      }),
+    }, svg);
+  };
+  const buttons = [make(1, 'Like'), make(-1, 'Dislike')];
+  return buttons;
+}
+
+function requestButton(item, className = 'get') {
+  const b = h('button', { className });
+  const paint = () => {
+    const open = !item.status || (item.type === 'tv' && item.status === 'partial');
+    b.textContent = !item.status ? 'Request' : item.status === 'partial' && item.type === 'tv' ? 'Get more' : STATUS[item.status];
+    b.disabled = !open;
+  };
+  b.addEventListener('click', async () => {
+    // Shows go through the details, where the seasons are.
+    if (item.type === 'tv') return openTitle(item);
+    b.disabled = true;
+    try {
+      item.status = (await api('request', { type: item.type, id: item.id })).status;
+      toast(`Requested ${item.title}`);
+      poll();
+    } catch (e) {
+      toast(e.message);
+    }
+    paint();
+  });
+  paint();
+  return b;
+}
+
+function poster(item, { size = 'w342', button = true, badge = true } = {}) {
+  const inner = item.poster
+    ? h('img', { src: `${config.imageBase}/${size}${item.poster}`, alt: '', loading: 'lazy' })
+    : h('div', { className: 'blank' }, item.title || '');
+  const props = { className: 'poster' };
+  if (!button) return h('div', props, inner);
+  return h('button', { ...props, type: 'button', 'aria-label': `Details for ${item.title}`, onclick: () => openTitle(item) },
+    inner,
+    badge && item.status && h('span', { className: `badge ${item.status}` }, STATUS[item.status]));
+}
+
+function card(item) {
+  const facts = [item.year, kind(item), item.votes >= 10 && item.rating ? `${item.rating.toFixed(1)}/10` : null].filter(Boolean).join(', ');
+  const el = h('article', { className: 'card' });
+  const body = h('div', {});
+  if (item.unmatched) {
+    body.append(poster(item, { button: false }), h('p', { className: 'name' }, item.title),
+      h('div', { className: 'acts' }, h('button', { className: 'get', onclick: () => (location.hash = `#/search/${encodeURIComponent(item.title)}`) }, 'Search')));
+  } else {
+    body.append(
+      poster(item),
+      progressSlot(item.key),
+      h('p', { className: 'name' }, item.title),
+      h('p', { className: 'note' }, facts),
+      item.reason ? h('p', { className: 'note' }, item.reason) : '',
+      h('div', { className: 'acts' }, ...voteButtons(item), requestButton(item)));
+  }
+  if (item.rank) el.append(h('div', { className: `rank${item.rank > 9 ? ' wide' : ''}`, 'aria-label': `Number ${item.rank}` }, String(item.rank)));
+  el.append(body);
+  return el;
+}
+
+const failure = (e, retry) => h('div', { className: 'note' }, h('p', { className: 'warn' }, e.message), retry && h('button', { onclick: retry }, 'Try again'));
+
+// On a phone a row is a short grid instead of a sideways strip; the rest is one tap away.
+function fold(strip) {
+  const hidden = strip.children.length - 4;
+  if (hidden < 1) return null;
+  strip.classList.add('folded');
+  const all = h('button', { className: 'all', onclick: () => {
+    strip.classList.remove('folded');
+    strip.children[4].querySelector('button')?.focus({ preventScroll: true });
+    all.remove();
+  } }, `Show ${hidden} more`);
+  return all;
+}
+
+function row(id, title, { ranked = false, empty } = {}) {
+  const strip = h('div', { className: `strip${ranked ? ' ranked' : ''}`, tabIndex: 0, role: 'group', 'aria-label': title }, h('p', { className: 'note' }, 'Loading'));
+  const note = h('span', { className: 'note' });
+  const el = h('section', { className: 'row' }, h('div', { className: 'row-head' }, h('h2', {}, title), note), strip);
+  const load = async () => {
+    try {
+      const r = await api(`row?${query({ id })}`);
+      if (r.fallback) el.querySelector('h2').textContent = title.replace('Top 10', 'Popular');
+      note.textContent = r.source || '';
+      if (r.fallback) strip.classList.remove('ranked');
+      strip.replaceChildren(...(r.items.length ? r.items.map(card) : [h('p', { className: 'note' }, empty || 'Nothing to show here right now.')]));
+      const all = fold(strip);
+      if (all) el.append(all);
+    } catch (e) {
+      strip.replaceChildren(failure(e, load));
+    }
+  };
+  // Rows further down load as they come near the screen.
+  new IntersectionObserver((seen, o) => {
+    if (seen.some((s) => s.isIntersecting)) {
+      o.disconnect();
+      load();
+    }
+  }, { rootMargin: '500px' }).observe(el);
+  return el;
+}
+
+function pagedGrid(fetchPage, empty) {
+  const grid = h('div', { className: 'grid' });
+  const more = h('button', { className: 'more', hidden: true }, 'Show more');
+  const box = h('div', {}, grid, more);
+  const seen = new Set();
+  let page = 1;
+  let failed = false;
+  const load = async () => {
+    failed = false;
+    more.disabled = true;
+    more.hidden = false;
+    more.textContent = 'Loading';
+    try {
+      const r = await fetchPage(page++);
+      for (const i of r.items) {
+        if (seen.has(i.key)) continue;
+        seen.add(i.key);
+        grid.append(card(i));
+      }
+      if (!seen.size && !r.more) box.replaceChildren(h('p', { className: 'note' }, empty));
+      more.hidden = !r.more;
+    } catch (e) {
+      page--;
+      failed = true;
+      toast(e.message);
+    }
+    more.disabled = false;
+    more.textContent = failed ? 'Try again' : 'Show more';
+    // Look again, in case the new cards didn't fill the screen.
+    near.unobserve(more);
+    near.observe(more);
+  };
+  // The next page loads as you scroll; the button is there if that doesn't happen.
+  const near = new IntersectionObserver((seen) => {
+    if (seen.some((x) => x.isIntersecting) && !more.disabled && !failed) load();
+  }, { rootMargin: '600px' });
+  more.addEventListener('click', load);
+  load();
+  return box;
+}
+
+// ---------- popups ----------
+function openModal(d) {
+  if (d.open) return;
+  d.showModal();
+  // Gives the phone's Back button something to close.
+  if (!history.state?.sheet) history.pushState({ sheet: true }, '');
+}
+const closeModals = () => modals.forEach((d) => d.open && d.close());
+for (const d of modals) {
+  d.addEventListener('click', (e) => e.target === d && d.close());
+  d.addEventListener('close', () => {
+    document.body.append($('#toast'));
+    if (history.state?.sheet) history.back();
+  });
+}
+addEventListener('popstate', () => !history.state?.sheet && closeModals());
+
+// Puts a page's filters in the popup and returns the button that opens it.
+function filterButton(form, clear) {
+  const button = h('button', { type: 'button', 'aria-haspopup': 'dialog', onclick: () => openModal(filterBox) });
+  const reset = h('button', { type: 'button', onclick: clear }, 'Clear filters');
+  filterBox.replaceChildren(
+    h('div', { className: 'filter-head' }, h('h2', {}, 'Filters'), h('button', { type: 'button', onclick: () => filterBox.close() }, 'Close')),
+    form,
+    h('div', { className: 'filter-foot' }, reset, h('button', { type: 'button', className: 'main', onclick: () => filterBox.close() }, 'Show results')));
+  const paint = (count) => {
+    button.textContent = count ? `Filters (${count})` : 'Filters';
+    button.classList.toggle('active', count > 0);
+    reset.disabled = !count;
+  };
+  paint(0);
+  return { button, paint };
+}
+
+// ---------- pages ----------
+let picked = {}; // discover filters survive moving between pages
+const LANGS = { en: 'English', ko: 'Korean', ja: 'Japanese', es: 'Spanish', fr: 'French', de: 'German', it: 'Italian', hi: 'Hindi', zh: 'Chinese', pt: 'Portuguese', sv: 'Swedish', da: 'Danish' };
+
+async function discover() {
+  const results = h('div', {});
+  const select = (name, label, options) => {
+    const s = h('select', { name }, options.map(([v, t]) => h('option', { value: v }, t)));
+    s.value = picked[name] || '';
+    return h('label', {}, label, s);
+  };
+  const year = (name, label) => h('label', {}, label, h('input', { type: 'number', name, min: 1900, max: 2100, placeholder: 'Any', value: picked[name] || '' }));
+  const form = h('form', { className: 'filters', 'aria-label': 'Filters', onsubmit: (e) => e.preventDefault() });
+  let f = { genres: [], services: [] };
+  const rows = () => [
+    row('recommended', 'Recommended for you', { empty: 'Like a few titles below and your recommendations appear here.' }),
+    ...config.settings.services.map((id) => {
+      const s = config.services.find((x) => x.id === id);
+      return row(`top10:${id}:tv`, `Top 10 shows on ${s.name}`, { ranked: true });
+    }),
+    ...config.settings.services.map((id) => {
+      const s = config.services.find((x) => x.id === id);
+      return row(`top10:${id}:movie`, `Top 10 movies on ${s.name}`, { ranked: true });
+    }),
+    row('trending', 'Trending today'),
+    row('popular-movies', 'Popular movies'),
+    row('popular-tv', 'Popular shows'),
+    row('upcoming', 'Coming soon'),
+  ];
+  const show = () => {
+    const count = Object.values(picked).filter(Boolean).length;
+    filters.paint(count);
+    if (!count) return results.replaceChildren(...rows());
+    const g = f.genres.find((x) => x.name === picked.genre) || {};
+    const s = f.services.find((x) => x.name === picked.service) || {};
+    results.replaceChildren(pagedGrid(
+      (page) => api(`discover?${query({ ...picked, genre_movie: g.movie, genre_tv: g.tv, service_movie: s.movie, service_tv: s.tv, page })}`),
+      'No titles match these filters. Try removing one.'));
+  };
+  const filters = filterButton(form, () => { picked = {}; draw(); show(); });
+  const draw = () => form.replaceChildren(
+    select('type', 'Type', [['', 'Movies and shows'], ['movie', 'Movies'], ['tv', 'Shows']]),
+    select('genre', 'Genre', [['', 'Any'], ...f.genres.map((g) => [g.name, g.name])]),
+    select('service', 'Streaming on', [['', 'Any'], ...f.services.map((g) => [g.name, g.name])]),
+    select('rating', 'Rated at least', [['', 'Any'], ...[5, 6, 7, 8].map((n) => [String(n), `${n} out of 10`])]),
+    select('runtime', 'Length', [['', 'Any'], ['30', '30 min or less'], ['60', '1 hour or less'], ['90', '1½ hours or less'], ['120', '2 hours or less']]),
+    year('from', 'From year'), year('to', 'To year'),
+    select('language', 'Language', [['', 'Any'], ...Object.entries(LANGS)]),
+    select('sort', 'Sort by', [['', 'Most popular'], ['rating', 'Highest rated'], ['newest', 'Newest']]));
+  form.addEventListener('change', () => { picked = Object.fromEntries(new FormData(form)); show(); });
+  main.replaceChildren(h('div', { className: 'tools' }, filters.button), results);
+  draw();
+  show();
+  try {
+    f = await api('filters');
+    draw();
+    if (picked.genre || picked.service) show();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+async function forYou() {
+  const recs = h('div', {}, h('p', { className: 'note' }, 'Loading'));
+  const rated = h('div', { className: 'section' });
+  main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, 'Recommended for you')), recs, rated);
+  const [r, mine] = await Promise.all([api(`row?${query({ id: 'recommended' })}`), api('ratings')]);
+  recs.replaceChildren(r.items.length
+    ? h('div', { className: 'grid' }, r.items.map(card))
+    : h('p', { className: 'note' }, mine.items.some((i) => i.vote === 1)
+      ? 'Nothing new to suggest yet. Like a few more titles to widen the search.'
+      : 'Like a few movies or shows on the Discover page and your recommendations appear here.'));
+  for (const [v, title] of [[1, 'Liked'], [-1, 'Disliked']]) {
+    const items = mine.items.filter((i) => i.vote === v);
+    if (items.length) rated.append(h('h2', {}, `${title} (${items.length})`), h('div', { className: 'grid' }, items.map(card)));
+  }
+}
+
+function search(q) {
+  $('#search input').value = q;
+  main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, `Results for “${q}”`)),
+    pagedGrid((page) => api(`search?${query({ q, page })}`), 'No movies or shows match. Check the spelling or try fewer words.'));
+}
+
+const DAY_CHOICES = [7, 14, 30, 60, 90, 180, 365, 730];
+const span = (n) => (n % 365 === 0 ? plural(n / 365, 'year') : plural(n, 'day'));
+
+function planText(e) {
+  const p = e.plan;
+  switch (p.state) {
+    case 'kept': return ['Kept until you change it', 'good'];
+    case 'liked': return ['Kept because you liked it', 'good'];
+    case 'unmanaged': return [`Not linked to ${e.type === 'movie' ? 'Radarr' : 'Sonarr'}, so it can't be deleted from here`, ''];
+    case 'undated': return ['Seerr has no added date, so it stays', ''];
+    case 'busy': return ['Downloading, so it stays for now', ''];
+    case 'due': return e.error ? ['Will try again within a day', 'warn'] : ['Will be deleted at the next check', 'warn'];
+    case 'scheduled': return [`Deleted ${inDays(p.deleteAt)}, on ${date(p.deleteAt)}`, p.deleteAt < Date.now() + 14 * DAY ? 'soon' : ''];
+    default: return ['Auto-delete is off', ''];
+  }
+}
+
+// The keep, time limit and new season controls, shared by the library and the details.
+function controls(e, onChange) {
+  const send = async (el, path, body) => {
+    const next = await attempt(el, () => api(path, { type: e.type, id: e.id, ...body }));
+    if (next) Object.assign(e, next);
+    onChange();
+  };
+  const choices = [...new Set([...DAY_CHOICES, ...(e.plan.ownDays ? [e.plan.ownDays] : [])])].sort((a, b) => a - b);
+  const c = config.settings.cleanup;
+  const usual = e.type === 'movie' ? c.movieDays : c.tvDays;
+  const limit = h('select', { disabled: e.plan.state === 'kept' || e.plan.state === 'liked', 'aria-label': `Time limit for ${e.title}`, onchange: (ev) => send(ev.target, 'days', { days: ev.target.value ? Number(ev.target.value) : null }) },
+    h('option', { value: '' }, `Usual limit (${span(usual)})`), choices.map((n) => h('option', { value: String(n) }, span(n))));
+  limit.value = e.plan.ownDays ? String(e.plan.ownDays) : '';
+  return [
+    e.follow && followToggle(e, onChange),
+    h('label', { className: 'toggle' }, h('input', { type: 'checkbox', checked: e.plan.state === 'kept', onchange: (ev) => send(ev.target, 'keep', { keep: ev.target.checked }) }), 'Never delete'),
+    limit,
+  ];
+}
+
+function followToggle(e, onChange) {
+  return h('label', { className: 'toggle', title: 'Download new seasons when they premiere' },
+    h('input', { type: 'checkbox', checked: e.follow.on, onchange: async (ev) => {
+      const box = ev.target;
+      const next = await attempt(box, () => api('follow', { type: e.type, id: e.id, on: box.checked }));
+      if (next) e.follow = next;
+      if (next?.warning) toast(next.warning);
+      onChange?.();
+      box.checked = e.follow.on;
+    } }), 'Get new seasons');
+}
+
+function libraryItem(e) {
+  const el = h('div', { className: 'item' });
+  const paint = () => {
+    const [text, tone] = planText(e);
+    el.replaceChildren(
+      poster(e, { size: 'w154', badge: false }),
+      h('div', {},
+        h('h3', {}, e.title || 'Unknown title', e.year ? h('span', { className: 'note' }, ` ${e.year}`) : null),
+        h('p', { className: 'note' }, `${kind(e)}${e.plan.addedAt ? `, added ${date(e.plan.addedAt)}` : ''}`),
+        h('p', { className: tone || 'note' }, text),
+        progressSlot(e.key),
+        e.error && h('p', { className: 'warn' }, `Last delete failed: ${e.error}`),
+        e.follow?.error && h('p', { className: 'warn' }, `New season problem: ${e.follow.error}`)),
+      h('div', { className: 'side' }, ...controls(e, paint).filter(Boolean)));
+  };
+  paint();
+  return el;
+}
+
+const libView = { sort: 'deletion', show: '', type: '', q: '' };
+async function library() {
+  const c = config.settings.cleanup;
+  const list = h('div', {});
+  const pick = (name, label, options) => {
+    const s = h('select', { name }, options.map(([v, t]) => h('option', { value: v }, t)));
+    s.value = libView[name];
+    return h('label', {}, label, s);
+  };
+  const form = h('form', { className: 'filters', 'aria-label': 'Library filters', onsubmit: (e) => e.preventDefault() },
+    pick('type', 'Type', [['', 'All'], ['movie', 'Movies'], ['tv', 'Shows']]),
+    pick('show', 'Show', [['', 'Everything'], ['soon', 'Deleted within 30 days'], ['kept', 'Kept']]),
+    pick('sort', 'Sort by', [['deletion', 'Deleted soonest'], ['oldest', 'Oldest first'], ['newest', 'Newest first'], ['title', 'Title']]));
+  const find = h('input', { type: 'search', name: 'q', value: libView.q, placeholder: 'Find in library', 'aria-label': 'Find in library' });
+  const filters = filterButton(form, () => {
+    Object.assign(libView, { type: '', show: '', sort: 'deletion' });
+    for (const k of ['type', 'show', 'sort']) form.elements[k].value = libView[k];
+    load();
+  });
+  main.replaceChildren(
+    h('div', { className: 'head' }, h('div', {}, h('h1', {}, 'Library'),
+      h('p', { className: 'note' }, c.enabled
+        ? `Movies are deleted after ${span(c.movieDays)}, shows after ${span(c.tvDays)}. `
+        : 'Auto-delete is off, so nothing is removed. ', h('a', { href: '#/settings' }, 'Change this'))), h('div', { className: 'tools' }, find, filters.button)),
+    list);
+  let ticket = 0;
+  const load = async () => {
+    const mine = ++ticket;
+    filters.paint([libView.type, libView.show, libView.sort !== 'deletion'].filter(Boolean).length);
+    const box = h('div', { className: 'lib' });
+    const more = h('button', { className: 'more', hidden: true }, 'Show more');
+    const next = async () => {
+      const r = await api(`library?${query({ ...libView, offset: box.children.length })}`);
+      if (mine !== ticket) return;
+      box.append(...r.items.map(libraryItem));
+      more.hidden = box.children.length >= r.total;
+      return r;
+    };
+    more.addEventListener('click', () => attempt(more, next));
+    try {
+      const r = await next();
+      if (!r) return;
+      list.replaceChildren(
+        r.total ? box : h('p', { className: 'note' }, libView.q || libView.show || libView.type ? 'Nothing in your library matches.' : 'Your library is empty.'), more,
+        r.unnamed > 60 ? h('p', { className: 'note' }, `Still reading the names of ${plural(r.unnamed, 'title')}. Search and title sorting get better in a few minutes.`) : '',
+        r.log.length ? h('section', { className: 'section' }, h('h2', {}, 'Recently auto-deleted'), h('ul', { className: 'plain' }, r.log.map((l) => {
+          const [type, id] = l.key.split(':');
+          return h('li', {}, `${l.title}, ${date(l.at)} `, h('button', { onclick: () => openTitle({ type, id: Number(id), title: l.title }) }, 'View'));
+        }))) : '');
+    } catch (e) {
+      list.replaceChildren(failure(e, load));
+    }
+  };
+  let typing;
+  for (const el of [form, find]) {
+    el.addEventListener('input', (e) => {
+      libView[e.target.name] = e.target.value;
+      clearTimeout(typing);
+      typing = setTimeout(load, e.target.name === 'q' ? 250 : 0);
+    });
+  }
+  await load();
+}
+
+async function requests() {
+  const r = await api('requests');
+  main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, 'Requests')), h('div', { id: 'progress-errors' }),
+    r.items.length ? h('div', { className: 'lib' }, r.items.map((i) => h('div', { className: 'item' },
+      poster(i, { size: 'w154', badge: false }),
+      h('div', {}, h('h3', {}, i.title, i.year ? h('span', { className: 'note' }, ` ${i.year}`) : null),
+        h('p', { className: 'note' }, `${kind(i)}, requested ${date(Date.parse(i.at))}${i.by ? ` by ${i.by}` : ''}`),
+        progressSlot(i.key, true)),
+      h('div', { className: 'side outcome' }, h('span', { className: { Failed: 'warn', Declined: 'warn', 'In your library': 'good' }[i.label] || '' }, i.label)))))
+      : h('p', { className: 'note' }, 'No requests yet. Anything you request shows up here.'));
+  fillErrors();
+}
+
+async function settings() {
+  const s = config.settings;
+  const c = s.cleanup;
+  const num = (name, value, min, max) => h('input', { type: 'number', name, value, min, max, required: true });
+  const field = (label, input, unit) => h('label', { className: 'field' }, label, h('span', { className: 'line' }, input, unit));
+  const check = (name, checked, title, note) => h('label', { className: 'check' }, h('input', { type: 'checkbox', name, checked }), h('span', {}, title, note && h('span', { className: 'note' }, h('br'), note)));
+
+  const confirm = h('div', {});
+  const cleanup = h('form', { className: 'panel' },
+    h('h2', {}, 'Auto-delete'),
+    h('p', { className: 'note' }, 'Removes a title from Plex, Radarr or Sonarr and your disk once it has been there for the time you set. A show is removed as a whole, and a new season restarts its clock.'),
+    check('enabled', c.enabled, 'Delete old movies and shows automatically'),
+    field('Delete movies after', num('movieDays', c.movieDays, 1, 3650), 'days'),
+    field('Delete shows after', num('tvDays', c.tvDays, 1, 3650), 'days'),
+    field('Always give notice of', num('graceDays', c.graceDays, 1, 90), 'days'),
+    field('Delete at most', num('maxPerDay', c.maxPerDay, 1, 500), 'titles a day'),
+    check('keepLiked', c.keepLiked, 'Never delete titles I liked'),
+    h('p', { className: 'note' }, 'To keep a single title, or give it its own limit, use the Library page.'),
+    confirm,
+    h('div', {}, h('button', { className: 'main' }, 'Save auto-delete')));
+  const readCleanup = () => ({
+    enabled: cleanup.enabled.checked, keepLiked: cleanup.keepLiked.checked,
+    ...Object.fromEntries(['movieDays', 'tvDays', 'graceDays', 'maxPerDay'].map((k) => [k, Number(cleanup[k].value)])),
+  });
+  const save = async (part, done) => {
+    config.settings = await api('settings', part);
+    toast(done);
+  };
+  cleanup.addEventListener('input', () => confirm.replaceChildren());
+  cleanup.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const button = e.submitter;
+    attempt(button, async () => {
+      const next = readCleanup();
+      if (!next.enabled) {
+        confirm.replaceChildren();
+        return save({ cleanup: next }, 'Saved. Nothing will be deleted.');
+      }
+      // Show what the rules would remove before turning them on.
+      const p = await api('cleanup/preview', next);
+      if (!p.first) {
+        confirm.replaceChildren();
+        return save({ cleanup: next }, 'Saved. Nothing is due for deletion yet.');
+      }
+      const names = p.sample.join(', ') + (p.first > p.sample.length ? ` and ${p.first - p.sample.length} more` : '');
+      const go = h('button', { type: 'button', className: 'danger', onclick: () => attempt(go, async () => {
+        await save({ cleanup: next }, 'Saved. Auto-delete is on.');
+        confirm.replaceChildren();
+      }) }, 'Turn on these rules');
+      confirm.replaceChildren(h('div', { className: 'callout', role: 'alert' },
+        h('p', {}, `${plural(p.first, 'title')} of ${p.total} in your library ${p.first === 1 ? 'is' : 'are'} past this limit or about to be: ${names}.`),
+        h('p', {}, `Deleting starts in ${plural(next.graceDays, 'day')}, at most ${next.maxPerDay} a day. Until then you can keep any of them on the Library page.`),
+        p.unmanaged ? h('p', { className: 'note' }, `${plural(p.unmanaged, 'title')} not linked to Radarr or Sonarr will stay.`) : '',
+        h('div', { className: 'line' }, go, h('button', { type: 'button', onclick: () => confirm.replaceChildren() }, 'Cancel'))));
+      go.focus();
+    });
+  });
+
+  const n = s.seasons;
+  const seasonInfo = h('div', { className: 'section', style: 'margin:0' }, h('p', { className: 'note' }, 'Checking Sonarr'));
+  const profile = h('select', { name: 'profileId' }, h('option', { value: '' }, 'Choose for me'));
+  const quality = h('select', { name: 'minResolution' }, h('option', { value: '1080' }, '1080p or better'), h('option', { value: '2160' }, '4K only'));
+  quality.value = String(n.minResolution);
+  const seasons = h('form', { className: 'panel' },
+    h('h2', {}, 'New seasons'),
+    h('p', { className: 'note' }, 'When a new season premieres, it is requested for you. Seasons that were already out are left alone. Turn single shows off on the Library page or in their details.'),
+    check('enabled', n.enabled, 'Download new seasons of shows in my library'),
+    check('includeWatched', n.includeWatched, 'Also for shows I watched before but no longer have'),
+    field('Only download in', quality),
+    field('Sonarr quality profile', profile),
+    seasonInfo,
+    h('div', {}, h('button', { className: 'main' }, 'Save new seasons')));
+  seasons.addEventListener('submit', (e) => {
+    e.preventDefault();
+    attempt(e.submitter, () => save({ seasons: {
+      enabled: seasons.enabled.checked, includeWatched: seasons.includeWatched.checked,
+      minResolution: Number(quality.value), profileId: profile.value ? Number(profile.value) : null,
+    } }, 'Saved.'));
+  });
+  api('seasons').then((r) => {
+    profile.append(...r.profiles.map((p) => h('option', { value: String(p.id) }, `${p.name} (${p.lowest === 2160 ? '4K' : `${p.lowest}p`} and up)`)));
+    profile.value = n.profileId ? String(n.profileId) : '';
+    const out = [];
+    if (r.sonarrError) out.push(h('p', { className: 'warn' }, `${r.sonarrError}. New seasons can't be requested until this works.`));
+    else if (!r.profiles.length) out.push(h('p', { className: 'warn' }, 'Sonarr has no quality profile that only accepts 1080p or better. Add one in Sonarr under Settings, Profiles.'));
+    if (r.selfAdding) out.push(h('p', { className: 'soon' }, `${plural(r.selfAdding, 'show')} in Sonarr can add new seasons without this page, at whatever quality Sonarr allows. To make this page the only one doing it, set “Monitor New Seasons” to “None” for them in Sonarr.`));
+    if (r.plexError) out.push(h('p', { className: 'warn' }, r.plexError));
+    else if (!r.plex) out.push(h('p', { className: 'note' }, 'Your Plex watch history is not connected, so “watched before” means shows that used to be in your library. Add PLEX_URL and PLEX_TOKEN to use your real history.'));
+    if (r.checkedAt) out.push(h('p', { className: 'note' }, `Following ${plural(r.following, 'show')}. Last checked ${new Date(r.checkedAt).toLocaleString()}.`));
+    out.push(...r.errors.map((e) => h('p', { className: 'warn' }, `${e.title}: ${e.message}`)));
+    if (r.log.length) out.push(h('h3', {}, 'Requested automatically'), h('ul', { className: 'plain' }, r.log.map((l) => h('li', {}, `${l.title}, season ${l.seasons.join(', ')}, ${date(l.at)}`))));
+    seasonInfo.replaceChildren(...out);
+  }).catch((e) => seasonInfo.replaceChildren(failure(e)));
+
+  const charts = h('form', { className: 'panel' },
+    h('h2', {}, 'Top 10 rows'),
+    h('div', { className: 'choices' }, config.services.map((x) => check(x.id, s.services.includes(x.id), x.name))),
+    field('Country', h('input', { name: 'region', value: s.region, maxLength: 2, size: 4, required: true, pattern: '[A-Za-z]{2}', title: 'Two letters, such as US' })),
+    h('p', { className: 'note' }, 'Outside the US only Netflix publishes a chart. The other services show their popular titles instead.'),
+    h('div', {}, h('button', { className: 'main' }, 'Save rows')));
+  charts.addEventListener('submit', (e) => {
+    e.preventDefault();
+    attempt(e.submitter, () => save({
+      services: config.services.map((x) => x.id).filter((id) => charts.elements[id].checked),
+      region: charts.region.value.toUpperCase(),
+    }, 'Saved.'));
+  });
+  main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, 'Settings')), cleanup, seasons, charts);
+}
+
+// ---------- details ----------
+let opening = 0;
+async function openTitle(item) {
+  const mine = ++opening;
+  const close = h('button', { className: 'close', onclick: () => sheet.close() }, 'Close');
+  sheet.replaceChildren(close, h('div', { className: 'sheet' }, h('h1', {}, item.title), h('p', { className: 'note' }, 'Loading')));
+  openModal(sheet);
+  sheet.scrollTop = 0;
+  let t;
+  try {
+    t = await api(`title?${query({ type: item.type, id: item.id })}`);
+  } catch (e) {
+    if (mine === opening) sheet.lastChild.replaceChildren(h('h1', {}, item.title), failure(e, () => openTitle(item)));
+    return;
+  }
+  if (mine !== opening) return;
+  const facts = [t.year, kind(t), t.runtime ? `${t.runtime} min` : null, t.votes >= 10 ? `${t.rating.toFixed(1)}/10` : null, t.genreNames.join(', ')].filter(Boolean).join(' · ');
+  const similar = h('div', { className: 'strip' }, t.similar.map(card));
+  const planLine = h('div', {});
+  const paintPlan = () => {
+    if (!t.library) return;
+    const [text, tone] = planText(t.library);
+    planLine.replaceChildren(h('p', { className: tone || 'note' }, text), h('div', { className: 'item side', style: 'padding:8px 0;display:flex;flex-wrap:wrap' }, ...controls(t.library, paintPlan).filter(Boolean)));
+  };
+  paintPlan();
+
+  sheet.replaceChildren(close, h('div', { className: 'sheet' },
+    h('div', { className: 'sheet-top' }, poster(t, { button: false }), h('div', {},
+      h('h1', {}, t.title), h('p', { className: 'note' }, facts),
+      h('div', { className: 'line' }, ...voteButtons(t), t.type === 'movie' && requestButton(t, 'main'),
+        t.library?.plexUrl && /^https?:/.test(t.library.plexUrl) && h('a', { href: t.library.plexUrl, target: '_blank', rel: 'noopener' }, 'Open in Plex'),
+        t.trailer && h('a', { href: t.trailer, target: '_blank', rel: 'noopener' }, 'Watch trailer')),
+      progressSlot(t.key, true),
+      h('p', {}, t.overview || 'No description yet.'),
+      t.cast.length ? h('p', { className: 'note' }, `With ${t.cast.join(', ')}`) : '',
+      planLine,
+      t.follow && !t.library ? h('div', { className: 'line' }, followToggle(t)) : ''))
+    , t.type === 'tv' && seasonPicker(t),
+    t.similar.length ? h('section', {}, h('h2', {}, 'More like this'), similar, fold(similar)) : ''));
+}
+
+function seasonPicker(t) {
+  const open = t.seasons.filter((s) => !s.status || s.status === 'partial');
+  const go = h('button', { className: 'main', disabled: true }, 'Pick seasons to request');
+  const boxes = [];
+  const count = () => {
+    const n = boxes.filter((b) => b.checked).length;
+    go.disabled = !n || t.status === 'blocklisted';
+    go.textContent = n ? `Request ${plural(n, 'season')}` : 'Pick seasons to request';
+  };
+  const list = h('div', { className: 'seasons' }, t.seasons.map((s) => {
+    const free = !s.status;
+    const box = h('input', { type: 'checkbox', value: String(s.number), disabled: !free, onchange: count });
+    if (free) boxes.push(box);
+    return h('label', { className: 'check' }, box, h('span', {}, s.name || `Season ${s.number}`, h('br'),
+      h('span', { className: 'note' }, s.status ? STATUS[s.status] : plural(s.episodes, 'episode'))));
+  }));
+  go.addEventListener('click', () => attempt(go, async () => {
+    const seasons = boxes.filter((b) => b.checked).map((b) => Number(b.value));
+    await api('request', { type: 'tv', id: t.id, seasons });
+    toast(`Requested ${t.title}, ${plural(seasons.length, 'season')}`);
+    boxes.filter((b) => b.checked).forEach((b) => { b.checked = false; b.disabled = true; });
+  }).then(count));
+  return h('section', { className: 'section', style: 'margin:0' }, h('h2', {}, 'Seasons'),
+    t.seasons.length ? list : h('p', { className: 'note' }, 'No seasons announced yet.'),
+    open.length ? h('div', { className: 'line' }, go, boxes.length > 1 && h('button', { onclick: () => { const all = boxes.every((b) => b.checked || b.disabled); boxes.forEach((b) => !b.disabled && (b.checked = !all)); count(); } }, 'Select all')) : '');
+}
+sheet.addEventListener('close', () => opening++);
+
+// ---------- start ----------
+function showLogin() {
+  $('#top').hidden = true;
+  closeModals();
+  const pass = h('input', { type: 'password', name: 'password', autocomplete: 'current-password', required: true, 'aria-label': 'Password' });
+  const note = h('p', { className: 'warn', role: 'alert' });
+  main.replaceChildren(h('div', { className: 'login' }, h('h1', {}, 'Discover'), h('form', { onsubmit: (e) => {
+    e.preventDefault();
+    attempt(e.submitter, async () => {
+      try {
+        await api('login', { password: pass.value });
+        await start();
+      } catch (err) {
+        note.textContent = err.message;
+      }
+    });
+  } }, pass, note, h('button', { className: 'main' }, 'Sign in'))));
+  pass.focus();
+}
+
+const pages = { discover, foryou: forYou, library, requests, settings };
+async function route() {
+  if (!config) return;
+  closeModals();
+  const [, name, rest] = location.hash.split('/');
+  document.querySelectorAll('nav a').forEach((a) => (a.hash === `#/${name || 'discover'}` ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
+  if (name !== 'search') $('#search input').value = '';
+  window.scrollTo(0, 0);
+  main.replaceChildren(h('p', { className: 'note' }, 'Loading'));
+  try {
+    if (name === 'search') search(decodeURIComponent(rest || ''));
+    else await (pages[name] || discover)();
+  } catch (e) {
+    if (!$('.login')) main.replaceChildren(failure(e, route));
+  }
+}
+async function start() {
+  try {
+    config = await api('config');
+  } catch (e) {
+    if (!$('.login')) main.replaceChildren(failure(e, start));
+    return;
+  }
+  $('#top').hidden = false;
+  route();
+  poll();
+}
+addEventListener('hashchange', route);
+$('#search').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const q = new FormData(e.target).get('q').trim();
+  if (q) location.hash = `#/search/${encodeURIComponent(q)}`;
+});
+start();

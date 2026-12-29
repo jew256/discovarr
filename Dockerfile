@@ -1,0 +1,11 @@
+FROM node:22-alpine
+WORKDIR /app
+COPY package.json server.js ./
+COPY lib ./lib
+COPY public ./public
+RUN mkdir /data && chown node:node /data
+USER node
+ENV DATA_DIR=/data
+VOLUME /data
+EXPOSE 5056
+CMD ["node", "server.js"]

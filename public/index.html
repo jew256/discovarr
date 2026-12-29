@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#12171c">
+<title>Discover</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<header id="top" hidden>
+  <nav aria-label="Main">
+    <a href="#/discover">Discover</a>
+    <a href="#/foryou">For you</a>
+    <a href="#/library">Library</a>
+    <a href="#/requests">Requests</a>
+    <a href="#/settings">Settings</a>
+  </nav>
+  <form id="search" role="search">
+    <input type="search" name="q" placeholder="Search movies and shows" aria-label="Search movies and shows" autocomplete="off">
+  </form>
+</header>
+<main id="main"></main>
+<dialog id="sheet" aria-label="Title details"></dialog>
+<dialog id="filters" aria-label="Filters"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

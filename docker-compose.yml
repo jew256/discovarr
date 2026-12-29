@@ -1,0 +1,16 @@
+services:
+  discover:
+    build: .
+    container_name: discover
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "5056:5056"
+    extra_hosts:
+      # Lets the container reach Seerr, Sonarr and Plex on this machine.
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - discover-data:/data
+
+volumes:
+  discover-data:
