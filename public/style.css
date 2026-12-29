@@ -60,7 +60,9 @@ button.danger { background: var(--bad); border-color: var(--bad); color: #2b0500
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--card), 1fr)); gap: 24px var(--gap); }
 .more { display: block; margin: 32px auto 0; }
 
-.card { min-width: 0; }
+.card { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+/* Buttons sit at the bottom, so they line up however long the titles are. */
+.card > :last-child { display: flex; flex-direction: column; min-width: 0; }
 .poster { position: relative; display: block; width: 100%; aspect-ratio: 2/3; min-height: 0; padding: 0; border: 0; border-radius: 10px; overflow: hidden; background: var(--raised); }
 .poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .poster .blank { display: grid; place-items: center; height: 100%; padding: 12px; color: var(--soft); text-align: center; overflow-wrap: anywhere; }
@@ -69,7 +71,7 @@ button.danger { background: var(--bad); border-color: var(--bad); color: #2b0500
 .badge.available, .badge.partial { color: var(--good); }
 .card .name { margin-top: 8px; font-weight: 600; line-height: 1.3; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .card .note { line-height: 1.35; }
-.acts { display: flex; gap: 6px; margin-top: 8px; }
+.acts { display: flex; gap: 6px; margin-top: auto; padding-top: 8px; }
 .acts button { min-height: 36px; padding: 0 9px; font-size: .875rem; }
 .acts .get { flex: 1; min-width: 0; padding: 0 2px; line-height: 1.2; }
 .rate { white-space: nowrap; }
@@ -181,7 +183,7 @@ body:has(dialog[open]) { overflow: hidden; }
   .strip > .note { grid-column: 1 / -1; }
   .strip.folded > :nth-child(n + 5) { display: none; }
   .all { display: block; width: 100%; margin-top: 16px; }
-  .strip.ranked > .card { position: relative; display: block; }
+  .strip.ranked > .card { position: relative; grid-template-columns: minmax(0, 1fr); }
   .rank, .rank.wide { position: absolute; z-index: 1; top: 6px; right: 6px; min-width: 32px; padding: 6px; border-radius: 8px; background: var(--accent); color: var(--accent-ink); font-size: 1.1rem; text-align: center; letter-spacing: 0; pointer-events: none; }
   .parts li { grid-template-columns: minmax(0, 1fr) auto; }
   .parts li .bar { grid-row: 2; grid-column: 1 / -1; }
