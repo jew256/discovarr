@@ -1,19 +1,20 @@
 <?xml version="1.0"?>
 <Container version="2">
-  <Name>discover</Name>
-  <Repository>ghcr.io/OWNER/REPO:latest</Repository>
-  <Registry>https://github.com/OWNER/REPO/pkgs/container/REPO</Registry>
+  <Name>discovarr</Name>
+  <Repository>ghcr.io/jew256/discovarr:latest</Repository>
+  <Registry>https://github.com/jew256/discovarr/pkgs/container/discovarr</Registry>
   <Network>bridge</Network>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
-  <Support>https://github.com/OWNER/REPO/issues</Support>
-  <Project>https://github.com/OWNER/REPO</Project>
+  <Support>https://github.com/jew256/discovarr/issues</Support>
+  <Project>https://github.com/jew256/discovarr</Project>
   <Overview>Find, review, rank and download movies and shows through your existing Seerr, with Jellyfin sign-in, with automatic new seasons and optional auto-delete.</Overview>
   <Category>MediaApp:Other</Category>
   <WebUI>http://[IP]:[PORT:5056]/</WebUI>
+  <Icon>https://raw.githubusercontent.com/jew256/discovarr/master/public/icon.png</Icon>
   <ExtraParams>--user 99:100 --add-host=host.docker.internal:host-gateway</ExtraParams>
   <Config Name="Web page port" Target="5056" Default="5056" Mode="tcp" Description="The port you open in your browser." Type="Port" Display="always" Required="true" Mask="false">5056</Config>
-  <Config Name="App data" Target="/data" Default="/mnt/user/appdata/discover" Mode="rw" Description="Your ratings, keep marks and settings." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/discover</Config>
+  <Config Name="App data" Target="/data" Default="/mnt/user/appdata/discovarr" Mode="rw" Description="Your ratings, keep marks and settings." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/discovarr</Config>
   <Config Name="Seerr address" Target="SEERR_URL" Default="http://host.docker.internal:5055" Description="Change the port if yours is different. If Seerr has its own IP address, use that instead." Type="Variable" Display="always" Required="true" Mask="false">http://host.docker.internal:5055</Config>
   <Config Name="Seerr API key" Target="SEERR_API_KEY" Default="" Description="In Seerr: Settings, General." Type="Variable" Display="always" Required="true" Mask="true"/>
   <Config Name="Jellyfin address" Target="JELLYFIN_URL" Default="http://host.docker.internal:8096" Description="Everyone signs in with their Jellyfin account. If Jellyfin has its own IP address, use that instead." Type="Variable" Display="always" Required="true" Mask="false">http://host.docker.internal:8096</Config>

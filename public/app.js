@@ -136,7 +136,8 @@ async function poll() {
 document.addEventListener('visibilitychange', () => !document.hidden && poll());
 
 // ---------- cards ----------
-const starText = (n) => '★★★★★'.slice(0, n) + '☆☆☆☆☆'.slice(n);
+// Such as "★★★½☆".
+const starText = (n) => '★★★★★'.slice(0, Math.floor(n)) + (n % 1 ? '½' : '') + '☆☆☆☆☆'.slice(Math.ceil(n));
 const starsLabel = (n) => (n === 1 ? '1 star' : `${n} stars`);
 const starRow = (n) => h('span', { className: 'stars', role: 'img', 'aria-label': `${n} out of 5 stars` }, starText(n));
 
@@ -164,19 +165,30 @@ async function openReview(item, after) {
       return toast(e.message);
     }
   }
-  const word = h('p', { className: 'note', 'aria-live': 'polite' }, rated ? starsLabel(item.stars) : 'Pick 0 to 5 stars');
   let stars = rated ? item.stars : null;
-  const radios = [0, 1, 2, 3, 4, 5].map((n) => {
-    const input = h('input', { type: 'radio', name: 'stars', value: String(n), checked: stars === n, 'aria-label': starsLabel(n), onchange: () => { stars = n; paint(); } });
-    return h('label', { className: n ? 'star' : 'star zero' }, input, h('span', { 'aria-hidden': 'true' }, n ? '★' : '0'));
-  });
+  // Each star is two halves: the left one gives half a star.
+  const picks = [1, 2, 3, 4, 5].map((n) => h('span', { className: 'star' }, h('span', { 'aria-hidden': 'true' }, '★'), h('i', { 'aria-hidden': 'true' }, '★'),
+    [n - 0.5, n].map((v) => h('input', { type: 'radio', name: 'stars', value: String(v), checked: stars === v, 'aria-label': starsLabel(v), onchange: () => { stars = v; paint(); } }))));
+  // The number box shows the rating and takes a typed one, rounded to the nearest half.
+  const typed = h('input', { className: 'typed', inputMode: 'decimal', autocomplete: 'off', maxLength: 5, placeholder: '0', 'aria-label': 'Stars, from 0 to 5',
+    onclick: () => { if (stars === null) { stars = 0; paint(); } typed.select(); },
+    oninput: () => {
+      const n = typed.value.trim() ? Number(typed.value.replace(',', '.')) : NaN;
+      stars = Number.isFinite(n) ? Math.round(Math.min(5, Math.max(0, n)) * 2) / 2 : null;
+      paint(false);
+    },
+    onchange: () => paint() });
   const save = h('button', { type: 'submit', className: 'main' }, 'Save');
-  const paint = () => {
-    radios.forEach((l, n) => l.classList.toggle('lit', stars !== null && (n ? n <= stars : stars === 0)));
-    if (stars !== null) word.textContent = starsLabel(stars);
+  const paint = (number = true) => {
+    picks.forEach((el, i) => {
+      el.classList.toggle('lit', stars >= i + 1);
+      el.classList.toggle('half', stars === i + 0.5);
+      el.querySelectorAll('input').forEach((x) => (x.checked = Number(x.value) === stars));
+    });
+    if (number) typed.value = stars ?? '';
     save.disabled = stars === null;
   };
-  const area = h('textarea', { name: 'text', rows: 5, maxLength: 5000, value: text || '', placeholder: 'What did you think? You can leave this empty.', 'aria-label': 'Your review' });
+  const area = h('textarea', { name: 'text', rows: 5, maxLength: 5000, value: text || '', placeholder: 'Review (optional)', 'aria-label': 'Your review' });
   const send = async (value) => {
     const res = await api('review', { type: item.type, id: item.id, stars: value, text: area.value });
     Object.assign(item, { stars: res.stars, review: res.review });
@@ -187,7 +199,7 @@ async function openReview(item, after) {
   reviewBox.replaceChildren(
     h('div', { className: 'filter-head' }, h('h2', {}, item.title), h('button', { type: 'button', onclick: () => reviewBox.close() }, 'Close')),
     h('form', { onsubmit: (e) => { e.preventDefault(); attempt(save, () => send(stars)); } },
-      h('div', { className: 'review-body' }, h('div', { className: 'star-pick', role: 'radiogroup', 'aria-label': 'Stars' }, radios), word, area),
+      h('div', { className: 'review-body' }, h('div', { className: 'star-pick', role: 'radiogroup', 'aria-label': 'Stars' }, typed, picks), area),
       h('div', { className: 'filter-foot' },
         rated ? h('button', { type: 'button', onclick: (e) => attempt(e.currentTarget, () => send(null)) }, 'Remove rating') : h('span', {}),
         save)));
@@ -243,7 +255,6 @@ function card(item) {
       progressSlot(item.key),
       h('p', { className: 'name' }, item.title),
       h('p', { className: 'note' }, facts),
-      item.reason ? h('p', { className: 'note' }, item.reason) : '',
       h('div', { className: 'acts' }, rateButton(item), requestButton(item)));
   }
   if (item.rank) el.append(h('div', { className: `rank${item.rank > 9 ? ' wide' : ''}`, 'aria-label': `Number ${item.rank}` }, String(item.rank)));
@@ -268,15 +279,13 @@ function fold(strip) {
 
 function row(id, title, { ranked = false, empty } = {}) {
   const strip = h('div', { className: `strip${ranked ? ' ranked' : ''}`, tabIndex: 0, role: 'group', 'aria-label': title }, h('p', { className: 'note' }, 'Loading'));
-  const note = h('span', { className: 'note' });
-  const el = h('section', { className: 'row' }, h('div', { className: 'row-head' }, h('h2', {}, title), note), strip);
+  const el = h('section', { className: 'row' }, h('div', { className: 'row-head' }, h('h2', {}, title)), strip);
   const load = async () => {
     try {
       const r = await api(`row?${query({ id })}`);
       if (r.fallback) el.querySelector('h2').textContent = title.replace('Top 10', 'Popular');
-      note.textContent = r.source || '';
       if (r.fallback) strip.classList.remove('ranked');
-      strip.replaceChildren(...(r.items.length ? r.items.map(card) : [h('p', { className: 'note' }, empty || 'Nothing to show here right now.')]));
+      strip.replaceChildren(...(r.items.length ? r.items.map(card) : [h('p', { className: 'note' }, empty || 'Nothing here right now.')]));
       const all = fold(strip);
       if (all) el.append(all);
     } catch (e) {
@@ -389,7 +398,7 @@ async function discover() {
   const form = h('form', { className: 'filters', 'aria-label': 'Filters', onsubmit: (e) => e.preventDefault() });
   let f = { genres: [], services: [] };
   const rows = () => [
-    row('recommended', 'Recommended for you', { empty: 'Rate a few titles below and your recommendations appear here.' }),
+    row('recommended', 'Recommended for you', { empty: 'Rate a few titles to get recommendations.' }),
     ...config.settings.services.map((id) => {
       const s = config.services.find((x) => x.id === id);
       return row(`top10:${id}:tv`, `Top 10 shows on ${s.name}`, { ranked: true });
@@ -440,7 +449,7 @@ async function forYou() {
   const r = await api(`row?${query({ id: 'recommended' })}`);
   main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, `Recommended for ${config.user.name}`)),
     r.items.length ? h('div', { className: 'grid' }, r.items.map(card))
-      : h('p', { className: 'note' }, 'Nothing to suggest yet. Give 4 or 5 stars to a few movies or shows you love, and suggestions appear here.'));
+      : h('p', { className: 'note' }, 'Rate a few titles to get recommendations.'));
 }
 
 const reviewView = { type: '', sort: 'rank' };
@@ -469,13 +478,13 @@ async function reviews() {
     }[reviewView.sort];
     const items = r.items.filter((i) => !reviewView.type || i.type === reviewView.type).sort(by);
     list.replaceChildren(items.length ? h('div', { className: 'lib' }, items.map(reviewItem))
-      : h('p', { className: 'note' }, r.items.length ? 'No reviews of this type yet.' : 'No reviews yet. Tap “Rate” on any movie or show to add one.'));
+      : h('p', { className: 'note' }, r.items.length ? 'No reviews of this type yet.' : 'No reviews yet.'));
   };
   const reviewItem = (i) => h('div', { className: 'item' },
     poster(i, { size: 'w154', badge: false }),
     h('div', {},
       h('h3', {}, i.title, i.year ? h('span', { className: 'note' }, ` ${i.year}`) : null),
-      h('p', {}, starRow(i.stars), h('span', { className: 'note' }, i.rank ? ` Ranked ${i.rank} of ${r.items.length - r.unranked}` : ' Not ranked yet')),
+      h('p', {}, starRow(i.stars), h('span', { className: 'note' }, `${i.rank ? ` Ranked ${i.rank} of ${r.items.length - r.unranked}` : ' Not ranked'}`)),
       i.review ? h('p', { className: 'review-text' }, i.review) : ''),
     h('div', { className: 'side' },
       h('button', { onclick: () => openReview(i, () => reviews().catch((e) => toast(e.message))) }, 'Edit'),
@@ -486,8 +495,7 @@ async function reviews() {
   form.addEventListener('change', (e) => { reviewView[e.target.name] = e.target.value; show(); });
   const strip = h('div', { className: 'strip' }, r.suggestions.map((i) => card(i)));
   main.replaceChildren(
-    h('div', { className: 'head' }, h('div', {}, h('h1', {}, 'My reviews'),
-      h('p', { className: 'note' }, !r.items.length ? 'Rate what you watch, then rank it.' : r.unranked ? `${plural(r.unranked, 'title')} not ranked yet.` : `All ${plural(r.items.length, 'title')} ranked.`)),
+    h('div', { className: 'head' }, h('h1', {}, 'My reviews'),
       h('div', { className: 'tools' }, r.unranked ? h('button', { className: 'main', onclick: () => (location.hash = '#/rank') }, 'Start ranking') : '', filters.button)),
     list,
     r.suggestions.length ? h('section', { className: 'section' }, h('h2', {}, 'Watched, not reviewed yet'), strip, fold(strip)) : '');
@@ -615,7 +623,6 @@ function libraryItem(e) {
 
 const libView = { sort: 'deletion', show: '', type: '', q: '' };
 async function library() {
-  const c = config.settings.cleanup;
   const list = h('div', {});
   const pick = (name, label, options) => {
     const s = h('select', { name }, options.map(([v, t]) => h('option', { value: v }, t)));
@@ -633,10 +640,7 @@ async function library() {
     load();
   });
   main.replaceChildren(
-    h('div', { className: 'head' }, h('div', {}, h('h1', {}, 'Library'),
-      h('p', { className: 'note' }, c.enabled
-        ? `Movies are deleted after ${span(c.movieDays)}, shows after ${span(c.tvDays)}. `
-        : 'Auto-delete is off, so nothing is removed. ', config.user.admin ? h('a', { href: '#/settings' }, 'Change this') : '')), h('div', { className: 'tools' }, find, filters.button)),
+    h('div', { className: 'head' }, h('h1', {}, 'Library'), h('div', { className: 'tools' }, find, filters.button)),
     list);
   let ticket = 0;
   const load = async () => {
@@ -657,7 +661,7 @@ async function library() {
       if (!r) return;
       list.replaceChildren(
         r.total ? box : h('p', { className: 'note' }, libView.q || libView.show || libView.type ? 'Nothing in your library matches.' : 'Your library is empty.'), more,
-        r.unnamed > 60 ? h('p', { className: 'note' }, `Still reading the names of ${plural(r.unnamed, 'title')}. Search and title sorting get better in a few minutes.`) : '',
+        r.unnamed > 60 ? h('p', { className: 'note' }, `Still loading ${plural(r.unnamed, 'title')}.`) : '',
         r.log.length ? h('section', { className: 'section' }, h('h2', {}, 'Recently auto-deleted'), h('ul', { className: 'plain' }, r.log.map((l) => {
           const [type, id] = l.key.split(':');
           return h('li', {}, `${l.title}, ${date(l.at)} `, h('button', { onclick: () => openTitle({ type, id: Number(id), title: l.title }) }, 'View'));
@@ -686,18 +690,43 @@ async function downloadsPage() {
         h('p', { className: 'note' }, `${kind(i)}, added ${date(Date.parse(i.at))}${i.by ? ` by ${i.by}` : ''}`),
         progressSlot(i.key, true)),
       h('div', { className: 'side outcome' }, h('span', { className: { Failed: 'warn', Declined: 'warn', 'In your library': 'good' }[i.label] || '' }, i.label)))))
-      : h('p', { className: 'note' }, 'No downloads yet. Anything you download shows up here.'));
+      : h('p', { className: 'note' }, 'No downloads yet.'));
   fillErrors();
 }
 
 function accountPanel() {
   return h('section', { className: 'panel' }, h('h2', {}, 'Account'),
-    h('p', {}, `Signed in with Jellyfin as ${config.user.name}${config.user.admin ? ', an admin' : ''}. Your ratings, ranking and suggestions are your own.`),
+    h('p', {}, config.user.name),
     h('div', {}, h('button', { onclick: (e) => attempt(e.currentTarget, async () => { await api('logout', {}); showLogin(); }) }, 'Sign out')));
 }
 
+function letterboxdPanel() {
+  const box = h('section', { className: 'panel' });
+  const paint = () => {
+    const link = config.user.letterboxd;
+    const name = h('input', { name: 'name', value: link?.name || '', required: true, autocapitalize: 'none', autocomplete: 'off', placeholder: 'User name or profile link', 'aria-label': 'Letterboxd user name or profile link' });
+    const sync = (button, value) => attempt(button, async () => {
+      const r = await api('letterboxd', { name: value });
+      config.user.letterboxd = r.link;
+      toast([r.added && plural(r.added, 'new review'), r.updated && `${plural(r.updated, 'review')} updated`].filter(Boolean).join(', ') || 'No new reviews.');
+      paint();
+    });
+    box.replaceChildren(h('h2', {}, 'Letterboxd'),
+      link ? h('p', {}, h('a', { href: `https://letterboxd.com/${link.name}/`, target: '_blank', rel: 'noopener' }, link.name)) : '',
+      link?.error ? h('p', { className: 'warn' }, link.error) : '',
+      link ? h('div', { className: 'line' },
+        h('button', { onclick: (e) => sync(e.currentTarget, link.name) }, 'Check now'),
+        h('button', { onclick: (e) => attempt(e.currentTarget, async () => { await api('letterboxd/unlink', {}); config.user.letterboxd = null; toast('Unlinked. Your reviews stay.'); paint(); }) }, 'Unlink'))
+        : h('form', { className: 'line', onsubmit: (e) => { e.preventDefault(); sync(e.submitter, name.value); } }, name, h('button', { className: 'main' }, 'Link')));
+  };
+  paint();
+  return box;
+}
+
 async function settings() {
-  if (!config.user.admin) return main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, 'Settings')), accountPanel());
+  // The hourly check may have changed the Letterboxd status since the page was opened.
+  config = await api('config');
+  if (!config.user.admin) return main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, 'Settings')), accountPanel(), letterboxdPanel());
   const s = config.settings;
   const c = s.cleanup;
   const num = (name, value, min, max) => h('input', { type: 'number', name, value, min, max, required: true });
@@ -707,14 +736,12 @@ async function settings() {
   const confirm = h('div', {});
   const cleanup = h('form', { className: 'panel' },
     h('h2', {}, 'Auto-delete'),
-    h('p', { className: 'note' }, 'Removes a title from your library and your disk once it has been there for the time you set. A show is removed as a whole, and a new season restarts its clock.'),
-    check('enabled', c.enabled, 'Delete old movies and shows automatically'),
+    check('enabled', c.enabled, 'Delete old movies and shows from disk'),
     field('Delete movies after', num('movieDays', c.movieDays, 1, 3650), 'days'),
     field('Delete shows after', num('tvDays', c.tvDays, 1, 3650), 'days'),
     field('Always give notice of', num('graceDays', c.graceDays, 1, 90), 'days'),
     field('Delete at most', num('maxPerDay', c.maxPerDay, 1, 500), 'titles a day'),
     check('keepLiked', c.keepLiked, 'Never delete titles that anyone rated 4 or 5 stars'),
-    h('p', { className: 'note' }, 'To keep a single title, or give it its own limit, use the Library page.'),
     confirm,
     h('div', {}, h('button', { className: 'main' }, 'Save auto-delete')));
   const readCleanup = () => ({
@@ -762,7 +789,6 @@ async function settings() {
   quality.value = String(n.minResolution);
   const seasons = h('form', { className: 'panel' },
     h('h2', {}, 'New seasons'),
-    h('p', { className: 'note' }, 'When a new season premieres, it is downloaded for you. Seasons that were already out are left alone. Turn single shows off on the Library page or in their details.'),
     check('enabled', n.enabled, 'Download new seasons of shows in my library'),
     check('includeWatched', n.includeWatched, 'Also for shows that were watched before but are gone now'),
     field('Only download in', quality),
@@ -782,8 +808,7 @@ async function settings() {
     const out = [];
     if (r.sonarrError) out.push(h('p', { className: 'warn' }, `${r.sonarrError}. New seasons can't be downloaded until this works.`));
     else if (!r.profiles.length) out.push(h('p', { className: 'warn' }, 'Sonarr has no quality profile that only accepts 1080p or better. Add one in Sonarr under Settings, Profiles.'));
-    if (r.selfAdding) out.push(h('p', { className: 'soon' }, `${plural(r.selfAdding, 'show')} in Sonarr can add new seasons without this page, at whatever quality Sonarr allows. To make this page the only one doing it, set “Monitor New Seasons” to “None” for them in Sonarr.`));
-    if (r.checkedAt) out.push(h('p', { className: 'note' }, `Following ${plural(r.following, 'show')}. Last checked ${new Date(r.checkedAt).toLocaleString()}.`));
+    if (r.selfAdding) out.push(h('p', { className: 'soon' }, `${plural(r.selfAdding, 'show')} may get new seasons below this quality, because Sonarr also adds them. Set “Monitor New Seasons” to “None” there.`));
     out.push(...r.errors.map((e) => h('p', { className: 'warn' }, `${e.title}: ${e.message}`)));
     if (r.log.length) out.push(h('h3', {}, 'Downloaded automatically'), h('ul', { className: 'plain' }, r.log.map((l) => h('li', {}, `${l.title}, season ${l.seasons.join(', ')}, ${date(l.at)}`))));
     seasonInfo.replaceChildren(...out);
@@ -793,7 +818,6 @@ async function settings() {
     h('h2', {}, 'Top 10 rows'),
     h('div', { className: 'choices' }, config.services.map((x) => check(x.id, s.services.includes(x.id), x.name))),
     field('Country', h('input', { name: 'region', value: s.region, maxLength: 2, size: 4, required: true, pattern: '[A-Za-z]{2}', title: 'Two letters, such as US' })),
-    h('p', { className: 'note' }, 'Outside the US only Netflix publishes a chart. The other services show their popular titles instead.'),
     h('div', {}, h('button', { className: 'main' }, 'Save rows')));
   charts.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -802,7 +826,7 @@ async function settings() {
       region: charts.region.value.toUpperCase(),
     }, 'Saved.'));
   });
-  main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, 'Settings')), accountPanel(), cleanup, seasons, charts);
+  main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, 'Settings')), accountPanel(), letterboxdPanel(), cleanup, seasons, charts);
 }
 
 // ---------- details ----------
@@ -892,7 +916,7 @@ function showLogin() {
   const name = h('input', { name: 'name', autocomplete: 'username', autocapitalize: 'none', required: true });
   const pass = h('input', { type: 'password', name: 'password', autocomplete: 'current-password' });
   const note = h('p', { className: 'warn', role: 'alert' });
-  main.replaceChildren(h('div', { className: 'login' }, h('h1', {}, 'Discover'), h('p', { className: 'note' }, 'Sign in with your Jellyfin account.'), h('form', { onsubmit: (e) => {
+  main.replaceChildren(h('div', { className: 'login' }, h('h1', {}, 'Discover'), h('form', { onsubmit: (e) => {
     e.preventDefault();
     attempt(e.submitter, async () => {
       try {
@@ -902,7 +926,7 @@ function showLogin() {
         note.textContent = err.message;
       }
     });
-  } }, h('label', {}, 'User name', name), h('label', {}, 'Password', pass), note, h('button', { className: 'main' }, 'Sign in'))));
+  } }, h('label', {}, 'User name', name), h('label', {}, 'Password', pass), note, h('button', { className: 'main' }, 'Sign in with Jellyfin'))));
   name.focus();
 }
 

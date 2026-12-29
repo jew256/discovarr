@@ -130,12 +130,15 @@ dialog::backdrop { background: rgb(5 8 10 / .75); }
 textarea { font: inherit; color: inherit; width: 100%; padding: 10px 12px; background: var(--raised); border: 1px solid var(--line); border-radius: 8px; resize: vertical; }
 .review-body { display: grid; gap: 12px; padding: 4px 20px 20px; }
 .star-pick { display: flex; gap: 4px; }
-.star { position: relative; display: grid; place-items: center; flex: 0 1 48px; min-width: 0; height: 48px; font-size: 2rem; line-height: 1; color: var(--line); cursor: pointer; border-radius: 8px; }
-.star input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.star { position: relative; -webkit-tap-highlight-color: transparent; display: grid; place-items: center; flex: 0 1 48px; min-width: 0; height: 48px; font-size: 2rem; line-height: 1; color: var(--line); border-radius: 8px; }
+.star > * { grid-area: 1 / 1; }
+.star i { font-style: normal; color: var(--accent); clip-path: inset(0 100% 0 0); }
+.star.half i { clip-path: inset(0 50% 0 0); }
+.star.lit i { clip-path: none; }
+.star input { position: absolute; inset: 0 50% 0 0; width: 50%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.star input:last-child { inset: 0 0 0 50%; }
 .star:has(:focus-visible) { outline: 2px solid var(--accent); }
-.star.lit { color: var(--accent); }
-.star.zero { font-size: 1.25rem; font-weight: 700; color: var(--soft); border: 1px solid var(--line); }
-.star.zero.lit { color: var(--accent); border-color: var(--accent); }
+.typed { flex: 0 0 48px; width: 48px; height: 48px; padding: 0; text-align: center; font-size: 1.25rem; font-weight: 700; }
 
 .versus { display: grid; grid-template-columns: repeat(2, minmax(0, 280px)); gap: 24px; justify-content: center; }
 .choice { display: grid; gap: 4px; justify-items: center; align-content: start; height: auto; padding: 12px; border-radius: 14px; text-align: center; }

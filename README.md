@@ -15,12 +15,17 @@ Keep the page on your home network or behind a VPN. It uses plain HTTP, so Jelly
 
 ## Install on Unraid, with updates from GitHub
 
-1. Put this folder in a GitHub repository. In `unraid/discover.xml`, replace every `OWNER/REPO` (and the one `REPO` at the end of the Registry line) with yours, in lower case on the Repository line.
-2. On GitHub, publish a release, for example `v1.0.0`. The "Release image" action tests the app and builds the image. Only a published release does this; a plain commit doesn't.
-3. The first time, open the new package on GitHub and set its visibility to Public, so Unraid can download it without a login.
-4. Copy `unraid/discover.xml` to `/boot/config/plugins/dockerMan/templates-user/my-discover.xml` on the Unraid device. Then choose it under Docker, Add Container, Template, and fill in the Seerr API key and the addresses.
+1. On GitHub, publish a release, for example `v1.0.0`. The "Release image" action tests the app and builds the image. Only a published release does this; a plain commit doesn't.
+2. After the first build, open the `discovarr` package on GitHub and make sure its visibility is Public, so Unraid can download it without a login.
+3. In the Unraid terminal, run:
 
-For a new version, publish another release. "Check for Updates" on Unraid's Docker tab then offers it, and nothing changes until you apply it. Your data stays in `/mnt/user/appdata/discover`.
+   ```
+   wget -O /boot/config/plugins/dockerMan/templates-user/my-discovarr.xml https://raw.githubusercontent.com/jew256/discovarr/master/unraid/discover.xml
+   ```
+
+4. Under Docker, Add Container, pick `discovarr` in the Template list. Fill in the Seerr API key and check the addresses, then Apply.
+
+For a new version, publish another release. "Check for Updates" on Unraid's Docker tab then offers it, and nothing changes until you apply it. Your data stays in `/mnt/user/appdata/discovarr`.
 
 ## What to check first
 
@@ -35,8 +40,9 @@ Open Settings on the page. The "New seasons" part says whether Sonarr can be rea
 
 ## Reviews and ranking
 
-- A rating is 0 to 5 stars, with an optional text. Titles you give 0 to 2 stars stop showing up in Discover, except in the top 10 rows and in search.
+- A rating is 0 to 5 stars in steps of a half, with an optional text. Titles you give 0 to 2 stars stop showing up in Discover, except in the top 10 rows and in search.
 - "Start ranking" on the Reviews page asks which of two titles you liked more until every reviewed title has its own place. There are no ties. You can stop halfway and go on later.
+- Under Settings, anyone can link their public Letterboxd profile. New reviews and ratings come in every hour, with half stars. The feed only holds a person's latest entries, and entries without stars are skipped. Reviews written or changed here are never overwritten, and nothing is sent to Letterboxd.
 - Ranking ignores your stars, so a 3-star title can end up above a 4-star one.
 
 ## Auto-delete
@@ -65,7 +71,7 @@ If the Downloads page says it can't use Radarr or Sonarr, set `RADARR_URL` or `S
 ## Where the top 10 rows come from
 
 - Netflix: its own weekly chart, for any country it publishes.
-- Hulu, Disney+, Prime Video, HBO Max, Apple TV+, Paramount+, Peacock: US charts from FlixPatrol, through public lists that one MDBList user (`diimaan`) maintains. If a list goes away, the row shows that service's popular titles and says so.
+- Hulu, Disney+, Prime Video, HBO Max, Apple TV+, Paramount+, Peacock: US charts from FlixPatrol, through public lists that one MDBList user (`diimaan`) maintains. If a list goes away, the row shows that service's popular titles, and its heading says "Popular" instead of "Top 10".
 
 ## Your data
 

@@ -8,6 +8,7 @@ import { Seerr, SeerrError, normalize } from './lib/seerr.js';
 import { Cleaner, isStored, planFor } from './lib/cleanup.js';
 import { recommend } from './lib/recommend.js';
 import { Jellyfin } from './lib/jellyfin.js';
+import { Letterboxd, userName } from './lib/letterboxd.js';
 import { answer, question, undo, unplace, unranked } from './lib/rank.js';
 import { Progress } from './lib/progress.js';
 import { Arr, SeasonWatcher, Sonarr, airedSeasons, followState, isFollowed } from './lib/seasons.js';
@@ -33,6 +34,15 @@ const progress = new Progress(seerr, { movie: radarr, tv: sonarr });
 const jellyfin = new Jellyfin(seerr, store, { url: env.JELLYFIN_URL, publicUrl: env.JELLYFIN_PUBLIC_URL, seerrUrl: env.SEERR_URL });
 const watcher = new SeasonWatcher(store, seerr, sonarr);
 const data = store.data;
+const letterboxd = new Letterboxd(store, seerr, { base: env.LETTERBOXD_URL, changed: changeReview });
+
+// Every change to a review goes through here, because ratings can protect a title from
+// auto-delete. Losing that protection starts a new notice period.
+function changeReview(key, change) {
+  const loved = lovedByAnyone(data, key);
+  change();
+  if (loved && !lovedByAnyone(data, key)) data.guard[key] = Date.now();
+}
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -194,7 +204,7 @@ const expose = (key) => (data.guard[key] = Date.now());
 // ---------- routes ----------
 const routes = {
   'GET /api/config': async ({ user }) => ({
-    user: { name: user.name, admin: user.admin },
+    user: { name: user.name, admin: user.admin, letterboxd: linkView(user) },
     jellyfin: { url: (await jellyfin.server()).open, serverId: user.serverId },
     imageBase,
     settings: data.settings,
@@ -301,18 +311,20 @@ const routes = {
 
   'POST /api/review': async ({ body, user }) => {
     const { type, id, key } = refOf(body.type, body.id);
-    const loved = lovedByAnyone(data, key);
     if (body.stars === null) {
-      delete user.reviews[key];
+      const old = user.reviews[key];
+      // Remembered, so the next sync doesn't bring it straight back.
+      if (old?.from && user.letterboxd) (user.letterboxd.removed ??= {})[key] = old.guid;
+      changeReview(key, () => delete user.reviews[key]);
       unplace(user, key);
     } else {
-      const stars = int(body.stars, 0, 5, 'Stars');
+      const { stars } = body;
+      if (typeof stars !== 'number' || stars < 0 || stars > 5 || stars * 2 % 1) throw bad('Stars must be from 0 to 5, in steps of a half');
       const text = String(body.text ?? '').trim();
       if (text.length > 5000) throw bad('Keep the review under 5,000 characters');
       const item = await seerr.title(type, id);
-      user.reviews[key] = { stars, text, at: user.reviews[key]?.at || Date.now(), item };
+      changeReview(key, () => (user.reviews[key] = { stars, text, at: user.reviews[key]?.at || Date.now(), item }));
     }
-    if (loved && !lovedByAnyone(data, key)) expose(key);
     store.save();
     return { stars: body.stars, review: user.reviews[key]?.text || '' };
   },
@@ -326,10 +338,35 @@ const routes = {
     const refs = recent.map(([k]) => ({ key: k, type: k.split(':')[0], id: Number(k.split(':')[1]) }));
     await seerr.titles(refs);
     return {
-      items: items.map((i, n) => ({ ...i, review: list[n][1].text, at: list[n][1].at, rank: place.get(i.key) || null })),
+      items: items.map((i, n) => ({ ...i, review: list[n][1].text, at: list[n][1].at, from: list[n][1].from || null, rank: place.get(i.key) || null })),
       unranked: unranked(user).length,
       suggestions: await decorate(user, refs.map((x) => seerr.meta[x.key]).filter(Boolean)),
     };
+  },
+
+  'POST /api/letterboxd': async ({ user, body }) => {
+    const name = userName(body.name);
+    if (!name) throw bad('Enter your Letterboxd user name or a link to your profile');
+    const before = user.letterboxd;
+    const link = (user.letterboxd = before?.name === name ? before : { name });
+    try {
+      return { ...(await letterboxd.sync(user)), link: linkView(user) };
+    } catch (e) {
+      // A name that doesn't work is not kept, so nothing gets lost by a typo.
+      if (link !== before) {
+        if (before) user.letterboxd = before;
+        else delete user.letterboxd;
+        store.save();
+      }
+      throw new HttpError(502, e.message);
+    }
+  },
+  'POST /api/letterboxd/unlink': async ({ user }) => {
+    delete user.letterboxd;
+    // The reviews stay, and now belong to this page.
+    for (const r of Object.values(user.reviews)) delete r.from;
+    store.save();
+    return { link: null };
   },
 
   'GET /api/rank': async ({ user }) => rankView(user),
@@ -548,6 +585,8 @@ const routes = {
   },
 };
 
+const linkView = ({ letterboxd: l }) => (l ? { name: l.name, at: l.at || null, error: l.error || null, unrated: l.unrated || 0 } : null);
+
 function rankView(user) {
   const q = question(user);
   store.save();
@@ -578,6 +617,8 @@ const files = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
+  '/icon.svg': ['icon.svg', 'image/svg+xml'],
+  '/icon.png': ['icon.png', 'image/png'],
 };
 const imageOrigin = new URL(imageBase).origin;
 const security = {
@@ -646,9 +687,13 @@ http.createServer(handle).listen(port, env.HOST || '0.0.0.0', () => {
   background();
 });
 
-// Hourly: apply the deletion rules, and learn the names of new library titles.
+// Hourly: bring in Letterboxd reviews, apply the deletion rules, and learn the names of new library titles.
 async function background() {
   try {
+    // Before the deletion rules, because a new rating can protect a title.
+    for (const user of Object.values(data.users)) {
+      if (user.letterboxd) await letterboxd.sync(user).catch((e) => console.error(`Letterboxd for ${user.name}: ${e.message}`));
+    }
     // Learns what people have watched, before the new season check uses it.
     await Promise.all(Object.values(data.users).filter((u) => u.token).map((u) => jellyfin.view(u)));
     await cleaner.run();
