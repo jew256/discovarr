@@ -374,9 +374,8 @@ const routes = {
   'GET /api/rank': async ({ user }) => rankView(user),
   'POST /api/rank': async ({ user, body }) => {
     if (typeof body.better !== 'boolean') throw bad('Pick one of the two');
-    const placed = answer(user, String(body.key), String(body.against), body.better);
-    const title = placed && user.reviews[placed.key].item.title;
-    return { ...rankView(user), placed: placed && { title, rank: placed.rank } };
+    answer(user, String(body.key), String(body.against), body.better);
+    return rankView(user);
   },
   'POST /api/rank/undo': async ({ user }) => {
     undo(user);
@@ -433,8 +432,8 @@ const routes = {
         const status = seerr.statusOf(media);
         const label =
           decision[x.status] ||
-          { available: 'In your library', partial: 'Partly in your library', downloading: 'Not in your library yet' }[status] ||
-          (media.status === 7 ? 'Deleted since' : 'Not in your library yet');
+          { available: 'Available in Jellyfin', partial: 'Partly available in Jellyfin', downloading: 'Not yet available in Jellyfin' }[status] ||
+          (media.status === 7 ? 'Deleted' : 'Not yet available in Jellyfin');
         return {
           ...(seerr.meta[key] || { key, type: x.type, id: x.media.tmdbId, title: 'Unknown title' }),
           status,

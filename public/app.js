@@ -482,11 +482,13 @@ async function reviews() {
     list.replaceChildren(items.length ? h('div', { className: 'lib' }, items.map(reviewItem))
       : h('p', { className: 'note' }, r.items.length ? 'No reviews of this type yet.' : 'No reviews yet.'));
   };
-  const reviewItem = (i) => h('div', { className: 'item' },
+  const anyRanked = r.items.some((i) => i.rank);
+  const reviewItem = (i) => h('div', { className: anyRanked ? 'item placed' : 'item' },
+    anyRanked && h('span', { className: 'place', 'aria-label': i.rank ? `Number ${i.rank}` : null }, i.rank ? String(i.rank) : ''),
     poster(i, { size: 'w154', badge: false }),
     h('div', {},
       h('h3', {}, i.title, i.year ? h('span', { className: 'note' }, ` ${i.year}`) : null),
-      h('p', {}, starRow(i.stars), h('span', { className: 'note' }, `${i.rank ? ` Ranked ${i.rank} of ${r.items.length - r.unranked}` : ' Not ranked'}`)),
+      h('p', {}, starRow(i.stars)),
       i.review ? h('p', { className: 'review-text' }, i.review) : ''),
     h('div', { className: 'side' },
       h('button', { onclick: () => openReview(i, () => reviews().catch((e) => toast(e.message))) }, 'Edit'),
@@ -507,9 +509,9 @@ async function reviews() {
 // ---------- ranking ----------
 let rankKeys = null;
 async function rank() {
-  const say = h('p', { className: 'note', role: 'status' });
+  const hint = h('p', { className: 'note', hidden: true }, 'No ties allowed!');
   const box = h('div', {});
-  main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, 'Which did you like more?'), h('div', { className: 'tools' })), box, say);
+  main.replaceChildren(h('div', { className: 'head' }, h('div', {}, h('h1', {}, 'Which did you like more?'), hint), h('div', { className: 'tools' })), box);
   const tools = main.querySelector('.tools');
   const send = async (path, body) => {
     if (box.inert) return;
@@ -523,20 +525,20 @@ async function rank() {
     }
   };
   const paint = (q) => {
-    say.textContent = q.placed ? `${q.placed.title} is number ${q.placed.rank} in your ranking.` : '';
     tools.replaceChildren(
       h('button', { disabled: !q.canUndo, onclick: () => send('rank/undo', {}) }, 'Undo'),
       h('button', { onclick: () => (location.hash = '#/reviews') }, q.done ? 'See my ranking' : 'Stop for now'));
     rankKeys = null;
+    hint.hidden = !!q.done;
     if (q.done) {
       main.querySelector('h1').textContent = q.ranked > 1 ? 'Everything is ranked' : 'Nothing to compare yet';
-      box.replaceChildren(h('p', {}, q.ranked > 1 ? `All ${q.ranked} titles have their own place, with no ties.` : 'Rate at least two movies or shows, then come back to rank them.'));
+      box.replaceChildren(q.ranked > 1 ? '' : h('p', {}, 'Rate at least two movies or shows first.'));
       return;
     }
     main.querySelector('h1').textContent = 'Which did you like more?';
     const choose = (better) => send('rank', { key: q.key, against: q.against, better });
     const side = (item, better) => h('button', { className: 'choice', onclick: () => choose(better) },
-      poster(item, { button: false }), h('span', { className: 'name' }, item.title), h('span', { className: 'note' }, [item.year, kind(item)].filter(Boolean).join(', ')), starRow(item.stars));
+      poster(item, { size: 'w500', button: false }), h('span', { className: 'name' }, item.title), h('span', { className: 'note' }, [item.year, kind(item)].filter(Boolean).join(', ')), starRow(item.stars));
     box.replaceChildren(h('div', { className: 'versus' }, side(q.item, true), side(q.other, false)));
     rankKeys = { ArrowLeft: () => choose(true), ArrowRight: () => choose(false) };
   };
@@ -711,7 +713,7 @@ async function downloadsPage() {
       h('div', {}, h('h3', {}, i.title, i.year ? h('span', { className: 'note' }, ` ${i.year}`) : null),
         h('p', { className: 'note' }, `${kind(i)}, added ${date(Date.parse(i.at))}${i.by ? ` by ${i.by}` : ''}`),
         progressSlot(i.key, true)),
-      h('div', { className: 'side outcome' }, h('span', { className: { Failed: 'warn', Declined: 'warn', 'In your library': 'good' }[i.label] || '' }, i.label)))))
+      h('div', { className: 'side outcome' }, h('span', { className: { Failed: 'warn', Declined: 'warn', 'Available in Jellyfin': 'good' }[i.label] || '' }, i.label)))))
       : h('p', { className: 'note' }, 'No downloads yet.'));
   fillErrors();
 }
