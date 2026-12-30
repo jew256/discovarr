@@ -239,7 +239,7 @@ const routes = {
 
   'GET /api/row': async ({ q, user }) => {
     if (q.id === 'recommended') {
-      const items = await recommend(seerr, { reviews: user.reviews, watched: await jellyfin.view(user), library: await seerr.library() });
+      const items = await recommend(seerr, { reviews: user.reviews, order: user.order, watched: await jellyfin.view(user), library: await seerr.library() });
       return { items: await decorate(user, items) };
     }
     if (q.id?.startsWith('top10:')) {
@@ -491,12 +491,15 @@ const routes = {
     return { items: page, total: entries.length, unnamed, log: data.log.slice(0, 20) };
   },
 
-  'POST /api/keep': async ({ body, user }) => {
+  'POST /api/expiry': async ({ body, user }) => {
     const { key } = refOf(body.type, body.id);
-    if (typeof body.keep !== 'boolean') throw bad('keep must be true or false');
-    if (body.keep) data.keep[key] = true;
+    if (typeof body.never !== 'boolean') throw bad('never must be true or false');
+    if (body.never) data.keep[key] = true;
     else {
+      const days = body.days === null ? null : int(body.days, 1, 3650, 'Days');
       delete data.keep[key];
+      if (days === null) delete data.days[key];
+      else data.days[key] = days;
       expose(key);
     }
     store.save();
@@ -512,15 +515,6 @@ const routes = {
     }
     console.log(`${user.name} deleted ${seerr.meta[key]?.title || key}`);
     return {};
-  },
-
-  'POST /api/days': async ({ body, user }) => {
-    const { key } = refOf(body.type, body.id);
-    if (body.days === null) delete data.days[key];
-    else data.days[key] = int(body.days, 1, 3650, 'Days');
-    expose(key);
-    store.save();
-    return entryFor(user, key);
   },
 
   'POST /api/follow': async ({ body }) => {
@@ -674,7 +668,7 @@ async function readBody(req) {
 }
 
 // These affect everyone's files, so they are for Jellyfin admins.
-const adminOnly = new Set(['POST /api/keep', 'POST /api/delete', 'POST /api/days', 'POST /api/follow', 'POST /api/settings', 'POST /api/cleanup/preview', 'GET /api/seasons']);
+const adminOnly = new Set(['POST /api/expiry', 'POST /api/delete', 'POST /api/follow', 'POST /api/settings', 'POST /api/cleanup/preview', 'GET /api/seasons']);
 
 async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');

@@ -61,10 +61,6 @@ const attempt = async (button, work) => {
 
 const DAY = 86400000;
 const date = (ms) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
-const inDays = (ms) => {
-  const n = Math.ceil((ms - Date.now()) / DAY);
-  return n <= 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`;
-};
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const kind = (i) => (i.type === 'movie' ? 'Movie' : 'Show');
 const STATUS = { requested: 'Waiting for approval', downloading: 'Downloading', partial: 'Partly in library', available: 'In library', blocklisted: 'Blocked in Seerr' };
@@ -656,37 +652,65 @@ const span = (n) => (n % 365 === 0 ? plural(n / 365, 'year') : plural(n, 'day'))
 
 function planText(e) {
   const p = e.plan;
+  const left = Math.max(0, Math.ceil((p.deleteAt - Date.now()) / DAY));
   switch (p.state) {
-    case 'kept': return ['Kept until you change it', 'good'];
+    case 'kept': return ['Never deletes', 'note'];
     case 'liked': return ['Automatically preventing deletion because of a rating of 4 stars or more', 'good'];
-    case 'unmanaged': return [`Not linked to ${e.type === 'movie' ? 'Radarr' : 'Sonarr'}, so auto-delete skips it`, ''];
-    case 'undated': return ['Seerr has no added date, so it stays', ''];
-    case 'busy': return ['Downloading, so it stays for now', ''];
-    case 'due': return e.error ? ['Will try again within a day', 'warn'] : ['Will be deleted at the next check', 'warn'];
-    case 'scheduled': return [`Deleted ${inDays(p.deleteAt)}, on ${date(p.deleteAt)}`, p.deleteAt < Date.now() + 14 * DAY ? 'soon' : ''];
-    default: return ['Auto-delete is off', ''];
+    case 'unmanaged': return [`Not linked to ${e.type === 'movie' ? 'Radarr' : 'Sonarr'}, so auto-delete skips it`, 'note'];
+    case 'undated': return ['Seerr has no added date, so it stays', 'note'];
+    case 'busy': return ['Downloading, so it stays for now', 'note'];
+    case 'due': return e.error ? ['Will try again within a day', 'warn'] : ['Deletes today', 'note'];
+    case 'scheduled': return [left ? `Deletes in ${plural(left, 'day')}` : 'Deletes today', 'note'];
+    default: return [p.ownDays ? `Auto-delete is off (set to ${span(p.ownDays)})` : 'Auto-delete is off', 'note'];
   }
 }
 
-// The keep, time limit and new season controls, shared by the library and the details.
+// When a title goes, and for admins a button to change that.
+function expiry(e, onChange) {
+  const [text, tone] = planText(e);
+  const line = h('div', { className: 'expiry' }, h('span', { className: tone }, text));
+  // For the other states a different date would change nothing.
+  if (!config.user.admin || !['kept', 'busy', 'due', 'scheduled', 'off'].includes(e.plan.state)) return line;
+  const button = h('button', { onclick: () => {
+    const c = config.settings.cleanup;
+    const usual = e.type === 'movie' ? c.movieDays : c.tvDays;
+    const own = e.plan.ownDays ?? usual;
+    const choices = [...new Set([...DAY_CHOICES, usual, own])].sort((a, b) => a - b);
+    const pick = h('select', { 'aria-label': `Expiry for ${e.title}` },
+      h('option', { value: 'never' }, 'Never delete'),
+      choices.map((n) => h('option', { value: String(n) }, `${span(n)}${n === usual ? ' (default)' : ''}`)));
+    pick.value = e.plan.state === 'kept' ? 'never' : String(own);
+    pick.addEventListener('change', async () => {
+      const days = Number(pick.value);
+      const next = await attempt(pick, () => api('expiry', { type: e.type, id: e.id, never: pick.value === 'never', days: !days || days === usual ? null : days }));
+      if (next) {
+        Object.assign(e, next);
+        // The library row behind an open title follows along.
+        document.querySelectorAll('.item').forEach((el) => {
+          if (el.paint && el.shows !== e && el.shows.key === e.key) {
+            Object.assign(el.shows, next);
+            el.paint();
+          }
+        });
+      }
+      onChange();
+    });
+    pick.addEventListener('blur', () => pick.disabled || onChange());
+    button.replaceWith(pick);
+    pick.focus();
+    // Opens the list at once where the browser can; otherwise it takes one more tap.
+    try { pick.showPicker(); } catch {}
+  } }, 'Change expiry');
+  line.append(button);
+  return line;
+}
+
+// The new season and delete controls, shared by the library and the details.
 function controls(e, onChange) {
   // These change files for everyone, so only Jellyfin admins get them.
   if (!config.user.admin) return [];
-  const send = async (el, path, body) => {
-    const next = await attempt(el, () => api(path, { type: e.type, id: e.id, ...body }));
-    if (next) Object.assign(e, next);
-    onChange();
-  };
-  const choices = [...new Set([...DAY_CHOICES, ...(e.plan.ownDays ? [e.plan.ownDays] : [])])].sort((a, b) => a - b);
-  const c = config.settings.cleanup;
-  const usual = e.type === 'movie' ? c.movieDays : c.tvDays;
-  const limit = h('select', { disabled: e.plan.state === 'kept' || e.plan.state === 'liked', 'aria-label': `Time limit for ${e.title}`, onchange: (ev) => send(ev.target, 'days', { days: ev.target.value ? Number(ev.target.value) : null }) },
-    h('option', { value: '' }, `Usual limit (${span(usual)})`), choices.map((n) => h('option', { value: String(n) }, span(n))));
-  limit.value = e.plan.ownDays ? String(e.plan.ownDays) : '';
   return [
     e.follow && followToggle(e, onChange),
-    h('label', { className: 'toggle' }, h('input', { type: 'checkbox', checked: e.plan.state === 'kept', onchange: (ev) => send(ev.target, 'keep', { keep: ev.target.checked }) }), 'Never delete'),
-    limit,
     h('button', { className: 'delete', onclick: () => confirmDelete(e) }, 'Delete'),
   ];
 }
@@ -725,13 +749,12 @@ function libraryItem(e) {
   const el = h('div', { className: 'item' });
   el.shows = e;
   const paint = () => {
-    const [text, tone] = planText(e);
     el.replaceChildren(
       poster(e, { size: 'w154', badge: false }),
       h('div', {},
         h('h3', {}, e.title || 'Unknown title', e.year ? h('span', { className: 'note' }, ` ${e.year}`) : null, e.stars === null ? null : starRow(e.stars)),
         h('p', { className: 'note' }, `${kind(e)}${e.plan.addedAt ? `, added ${date(e.plan.addedAt)}` : ''}`),
-        h('p', { className: tone || 'note' }, text),
+        expiry(e, paint),
         progressSlot(e.key),
         e.error && h('p', { className: 'warn' }, `Last delete failed: ${e.error}`),
         e.follow?.error && h('p', { className: 'warn' }, `New season problem: ${e.follow.error}`)),
@@ -978,8 +1001,7 @@ async function openTitle(item) {
   const planLine = h('div', {});
   const paintPlan = () => {
     if (!t.library) return;
-    const [text, tone] = planText(t.library);
-    planLine.replaceChildren(h('p', { className: tone || 'note' }, text), h('div', { className: 'item side', style: 'padding:8px 0;display:flex;flex-wrap:wrap' }, ...controls(t.library, paintPlan).filter(Boolean)));
+    planLine.replaceChildren(expiry(t.library, paintPlan), h('div', { className: 'item side', style: 'padding:8px 0;display:flex;flex-wrap:wrap' }, ...controls(t.library, paintPlan).filter(Boolean)));
   };
   paintPlan();
 
@@ -1080,6 +1102,18 @@ async function start() {
   poll();
 }
 addEventListener('hashchange', route);
+
+// The menu button only shows on phones, where the tabs are a dropdown.
+const menuButton = $('#menu');
+const setMenu = (open) => menuButton.setAttribute('aria-expanded', String(open));
+const menuIsOpen = () => menuButton.getAttribute('aria-expanded') === 'true';
+menuButton.addEventListener('click', () => setMenu(!menuIsOpen()));
+addEventListener('click', (e) => { if (!e.target.closest('#menu')) setMenu(false); });
+addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !menuIsOpen()) return;
+  setMenu(false);
+  menuButton.focus();
+});
 $('#search').addEventListener('submit', (e) => {
   e.preventDefault();
   const q = new FormData(e.target).get('q').trim();
