@@ -940,7 +940,7 @@ function showLogin() {
   const name = h('input', { name: 'name', autocomplete: 'username', autocapitalize: 'none', required: true });
   const pass = h('input', { type: 'password', name: 'password', autocomplete: 'current-password' });
   const note = h('p', { className: 'warn', role: 'alert' });
-  main.replaceChildren(h('div', { className: 'login' }, h('h1', {}, 'Discover'), h('form', { onsubmit: (e) => {
+  main.replaceChildren(h('div', { className: 'login' }, h('h1', {}, 'Jellyfind'), h('form', { onsubmit: (e) => {
     e.preventDefault();
     attempt(e.submitter, async () => {
       try {
