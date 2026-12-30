@@ -137,10 +137,8 @@ async function poll() {
 document.addEventListener('visibilitychange', () => !document.hidden && poll());
 
 // ---------- cards ----------
-// Such as "★★★½☆".
-const starText = (n) => '★★★★★'.slice(0, Math.floor(n)) + (n % 1 ? '½' : '') + '☆☆☆☆☆'.slice(Math.ceil(n));
 const starsLabel = (n) => (n === 1 ? '1 star' : `${n} stars`);
-const starRow = (n) => h('span', { className: 'stars', role: 'img', 'aria-label': `${n} out of 5 stars` }, starText(n));
+const starRow = (n) => h('span', { className: 'stars', role: 'img', 'aria-label': `${n} out of 5 stars` }, '★★★★★', h('span', { style: `width:${n * 20}%` }, '★★★★★'));
 
 // Shows this person's stars and opens the review popup.
 function rateButton(item, after) {
@@ -193,6 +191,13 @@ async function openReview(item, after) {
   const send = async (value) => {
     const res = await api('review', { type: item.type, id: item.id, stars: value, text: area.value });
     Object.assign(item, { stars: res.stars, review: res.review });
+    // A library row behind this popup shows the stars too.
+    document.querySelectorAll('.item').forEach((el) => {
+      if (el.paint && el.shows.key === item.key) {
+        el.shows.stars = res.stars;
+        el.paint();
+      }
+    });
     reviewBox.close();
     toast(value === null ? 'Rating removed' : `Saved ${starsLabel(value)} for ${item.title}`);
     after?.(res);
@@ -243,6 +248,36 @@ function poster(item, { size = 'w342', button = true, badge = true } = {}) {
     badge && item.status && h('span', { className: `badge ${item.status}` }, STATUS[item.status]));
 }
 
+function heartIcon() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', 'M12 20.5C7 16.6 3 13.2 3 8.9 3 6.2 5.1 4 7.7 4c1.7 0 3.3.9 4.3 2.4C13 4.9 14.6 4 16.3 4 18.9 4 21 6.2 21 8.9c0 4.3-4 7.7-9 11.6z');
+  svg.append(path);
+  return svg;
+}
+
+// Puts a title on this account's own list. Every heart for the same title follows along.
+function heartButton(item) {
+  const b = h('button', { type: 'button', className: 'heart' }, heartIcon());
+  b.key = item.key;
+  b.paint = (on) => {
+    item.listed = on;
+    b.setAttribute('aria-pressed', String(on));
+    b.setAttribute('aria-label', `${on ? 'Remove' : 'Add'} ${item.title} ${on ? 'from' : 'to'} my list`);
+  };
+  b.paint(!!item.listed);
+  b.addEventListener('click', () => attempt(b, async () => {
+    const { listed } = await api('list', { type: item.type, id: item.id, on: !item.listed });
+    document.querySelectorAll('.heart').forEach((x) => x.key === item.key && x.paint(listed));
+    if (location.hash === '#/mylist') await myList();
+  }));
+  return b;
+}
+const thumb = (item, options) => h('figure', { className: 'thumb' }, poster(item, options), heartButton(item));
+
 function card(item) {
   const facts = [item.year, kind(item), item.votes >= 10 && item.rating ? `${item.rating.toFixed(1)}/10` : null, item.watched ? 'watched' : null].filter(Boolean).join(', ');
   const el = h('article', { className: 'card' });
@@ -253,7 +288,7 @@ function card(item) {
       h('div', { className: 'acts' }, h('button', { className: 'get', onclick: () => (location.hash = `#/search/${encodeURIComponent(item.title)}`) }, 'Search')));
   } else {
     body.append(
-      poster(item),
+      thumb(item),
       progressSlot(item.key),
       h('p', { className: 'name' }, item.title),
       h('p', { className: 'note' }, facts),
@@ -454,6 +489,14 @@ async function forYou() {
       : h('p', { className: 'note' }, 'Rate a few titles to get recommendations.'));
 }
 
+async function myList() {
+  const r = await api('list');
+  // The person may have moved on while this loaded.
+  if (location.hash !== '#/mylist') return;
+  main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, 'My list')),
+    r.items.length ? h('div', { className: 'grid' }, r.items.map(card)) : h('p', { className: 'note' }, 'Nothing here yet.'));
+}
+
 const reviewView = { type: '', sort: 'rank' };
 async function reviews() {
   const r = await api('reviews');
@@ -562,7 +605,7 @@ function planText(e) {
   const p = e.plan;
   switch (p.state) {
     case 'kept': return ['Kept until you change it', 'good'];
-    case 'liked': return ['Kept because of a rating of 4 stars or more', 'good'];
+    case 'liked': return ['Automatically preventing deletion because of a rating of 4 stars or more', 'good'];
     case 'unmanaged': return [`Not linked to ${e.type === 'movie' ? 'Radarr' : 'Sonarr'}, so auto-delete skips it`, ''];
     case 'undated': return ['Seerr has no added date, so it stays', ''];
     case 'busy': return ['Downloading, so it stays for now', ''];
@@ -633,7 +676,7 @@ function libraryItem(e) {
     el.replaceChildren(
       poster(e, { size: 'w154', badge: false }),
       h('div', {},
-        h('h3', {}, e.title || 'Unknown title', e.year ? h('span', { className: 'note' }, ` ${e.year}`) : null),
+        h('h3', {}, e.title || 'Unknown title', e.year ? h('span', { className: 'note' }, ` ${e.year}`) : null, e.stars === null ? null : starRow(e.stars)),
         h('p', { className: 'note' }, `${kind(e)}${e.plan.addedAt ? `, added ${date(e.plan.addedAt)}` : ''}`),
         h('p', { className: tone || 'note' }, text),
         progressSlot(e.key),
@@ -642,6 +685,7 @@ function libraryItem(e) {
       h('div', { className: 'side' }, ...controls(e, paint).filter(Boolean)));
   };
   paint();
+  el.paint = paint;
   return el;
 }
 
@@ -887,7 +931,7 @@ async function openTitle(item) {
   paintPlan();
 
   sheet.replaceChildren(close, h('div', { className: 'sheet' },
-    h('div', { className: 'sheet-top' }, poster(t, { button: false }), h('div', {},
+    h('div', { className: 'sheet-top' }, thumb(t, { button: false }), h('div', {},
       h('h1', {}, t.title), h('p', { className: 'note' }, facts),
       h('div', { className: 'line' }, rateButton(t), t.type === 'movie' && requestButton(t, 'main'),
         t.jellyfinId && h('a', { href: jellyfinLink(t.jellyfinId), target: '_blank', rel: 'noopener' }, 'Open in Jellyfin'),
@@ -954,7 +998,7 @@ function showLogin() {
   name.focus();
 }
 
-const pages = { discover, foryou: forYou, library, reviews, rank, downloads: downloadsPage, settings };
+const pages = { discover, foryou: forYou, mylist: myList, library, reviews, rank, downloads: downloadsPage, settings };
 async function route() {
   if (!config) return;
   closeModals();

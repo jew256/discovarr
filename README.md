@@ -33,7 +33,7 @@ Open Settings on the page. The "New seasons" part says whether Sonarr can be rea
 
 ## Accounts
 
-- Each Jellyfin account has its own ratings, reviews, ranking and suggestions. What someone watched in Jellyfin also shapes their suggestions.
+- Each Jellyfin account has its own ratings, reviews, ranking, suggestions and list. The heart on a poster adds a title to "My list". What someone watched in Jellyfin also shapes their suggestions.
 - Jellyfin admins can change settings, auto-delete, "Never delete", "Delete" and "Get new seasons", because these affect everyone. Others can't.
 - Downloads are made as the matching Seerr user, so Seerr's approvals and limits apply. Jellyfin users who aren't in Seerr can't download until an admin imports them there or sets `SEERR_USER_ID`.
 - Passwords go to Jellyfin and are not stored. The sign-in token is kept in `state.json`, and signing out ends it on every device.

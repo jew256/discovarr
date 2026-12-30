@@ -140,6 +140,7 @@ async function decorate(user, items, { hideDisliked = true } = {}) {
       status: seerr.statusOf(lib.get(i.key)),
       stars: user.reviews[i.key]?.stars ?? null,
       watched: !!mine.get(i.key)?.watched,
+      listed: !!user.list?.[i.key],
     }));
 }
 
@@ -344,6 +345,21 @@ const routes = {
       unranked: unranked(user).length,
       suggestions: await decorate(user, refs.map((x) => seerr.meta[x.key]).filter(Boolean)),
     };
+  },
+
+  'GET /api/list': async ({ user }) => {
+    const saved = Object.values(user.list || {}).sort((a, b) => b.at - a.at);
+    return { items: await decorate(user, saved.map((x) => x.item), { hideDisliked: false }) };
+  },
+  'POST /api/list': async ({ body, user }) => {
+    const { type, id, key } = refOf(body.type, body.id);
+    if (typeof body.on !== 'boolean') throw bad('on must be true or false');
+    if (body.on) {
+      const item = await seerr.title(type, id);
+      (user.list ??= {})[key] ??= { at: Date.now(), item };
+    } else if (user.list) delete user.list[key];
+    store.save();
+    return { listed: body.on };
   },
 
   'POST /api/letterboxd': async ({ user, body }) => {
