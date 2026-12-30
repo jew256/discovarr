@@ -201,6 +201,21 @@ async function libraryEntry(user, key, media) {
   };
 }
 
+async function availability(type, id, media, jellyfinId) {
+  const status = seerr.statusOf(media);
+  if (status === 'partial') return 'Partly available in Jellyfin';
+  if (status === 'available' || jellyfinId) return 'Available in Jellyfin';
+  if (media?.status === 7) return 'Deleted';
+  if (media) {
+    // Seerr only tells how a request went in the title's own, uncached details.
+    const requests = await seerr.call('GET', `/${type}/${id}`).then((d) => d.mediaInfo?.requests || [], () => []);
+    const last = requests.sort((a, b) => b.id - a.id)[0];
+    const outcome = { 1: 'Waiting for approval', 3: 'Declined', 4: 'Download failed' }[last?.status];
+    if (outcome) return outcome;
+  }
+  return 'Not yet available in Jellyfin';
+}
+
 // Changes that could expose a title restart its notice period.
 const expose = (key) => (data.guard[key] = Date.now());
 
@@ -288,11 +303,14 @@ const routes = {
     const media = lib.get(key);
     const seasonStatus = Object.fromEntries((media?.seasons || []).map((s) => [s.seasonNumber, seerr.statusOf(s)]));
     const trailer = (d.relatedVideos || []).find((v) => v.type === 'Trailer' && v.site === 'YouTube');
+    const jellyfinId = (await jellyfin.view(user)).get(key)?.itemId || null;
     return {
       ...item,
+      availability: await availability(type, id, media, jellyfinId),
       review: user.reviews[key]?.text || '',
+      reviewedAt: user.reviews[key]?.at || null,
       rank: user.order.indexOf(key) + 1 || null,
-      jellyfinId: (await jellyfin.view(user)).get(key)?.itemId || null,
+      jellyfinId,
       tagline: d.tagline || '',
       genreNames: (d.genres || []).map((g) => g.name),
       runtime: d.runtime || d.episodeRunTime?.[0] || null,
@@ -329,7 +347,7 @@ const routes = {
       changeReview(key, () => (user.reviews[key] = { stars, text, at: user.reviews[key]?.at || Date.now(), item }));
     }
     store.save();
-    return { stars: body.stars, review: user.reviews[key]?.text || '' };
+    return { stars: body.stars, review: user.reviews[key]?.text || '', reviewedAt: user.reviews[key]?.at || null };
   },
 
   'GET /api/reviews': async ({ user }) => {
@@ -434,33 +452,13 @@ const routes = {
 
   'GET /api/progress': () => progress.get(),
 
-  'GET /api/requests': async ({ user }) => {
-    // Seerr itself limits people without extra rights to their own downloads.
-    const userId = await seerrUser(user);
-    if (userId === null) return { items: [] };
-    const r = await seerr.call('GET', '/request', { query: { take: 40, skip: 0, sort: 'added', filter: 'all' }, userId });
-    const list = r.results.filter((x) => x.media);
-    await seerr.titles(list.map((x) => ({ type: x.type, id: x.media.tmdbId })));
-    const lib = await seerr.library();
-    const decision = { 1: 'Waiting for approval', 3: 'Declined', 4: 'Failed' };
-    return {
-      items: list.map((x) => {
-        const key = `${x.type}:${x.media.tmdbId}`;
-        const media = lib.get(key) || x.media;
-        const status = seerr.statusOf(media);
-        const label =
-          decision[x.status] ||
-          { available: 'Available in Jellyfin', partial: 'Partly available in Jellyfin', downloading: 'Not yet available in Jellyfin' }[status] ||
-          (media.status === 7 ? 'Deleted' : 'Not yet available in Jellyfin');
-        return {
-          ...(seerr.meta[key] || { key, type: x.type, id: x.media.tmdbId, title: 'Unknown title' }),
-          status,
-          label,
-          by: x.requestedBy?.displayName || '',
-          at: x.createdAt,
-        };
-      }),
-    };
+  // What is downloading right now, whoever asked for it.
+  'GET /api/downloading': async () => {
+    const now = await progress.get();
+    const refs = Object.keys(now.items).map((key) => ({ key, type: key.split(':')[0], id: Number(key.split(':')[1]) }));
+    await seerr.titles(refs);
+    const items = refs.map((x) => seerr.meta[x.key] || { ...x, title: 'Unknown title', genres: [] });
+    return { items: items.sort((a, b) => a.title.localeCompare(b.title)), progress: now.items, errors: now.errors };
   },
 
   'GET /api/library': async ({ q, user }) => {

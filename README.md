@@ -65,9 +65,9 @@ Open Settings on the page. The "New seasons" part says whether Sonarr can be rea
 
 ## Download progress
 
-Progress comes from the Radarr and Sonarr queues, which already follow your download client, such as qBittorrent, so there is nothing extra to set up. It updates every five seconds while something is downloading, and shows on posters, in a title's details, and on the Downloads and Library pages. A torrent that you add to qBittorrent yourself, outside Radarr and Sonarr, doesn't show.
+Progress comes from the Radarr and Sonarr queues, which already follow your download client, such as qBittorrent, so there is nothing extra to set up. It updates every five seconds while something is downloading, and shows on posters, in a title's details, and at the top of the Library page. A torrent that you add to qBittorrent yourself, outside Radarr and Sonarr, doesn't show.
 
-If the Downloads page says it can't use Radarr or Sonarr, set `RADARR_URL` or `SONARR_URL`. Until then it falls back to Seerr's own copy, which is up to a minute old.
+If the Library page says it can't use Radarr or Sonarr, set `RADARR_URL` or `SONARR_URL`. Until then it falls back to Seerr's own copy, which is up to a minute old.
 
 ## Where the top 10 rows come from
 

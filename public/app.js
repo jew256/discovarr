@@ -7,6 +7,31 @@ const confirmBox = $('#confirm');
 const modals = [sheet, filterBox, reviewBox, confirmBox];
 let config;
 
+// ---------- switching pages ----------
+// The old page stays up until the new one is complete, so nothing flashes in between.
+// A page takes a `put` when it starts and hands it everything at once. If the person has
+// moved on by then, `put` stops it.
+const STALE = new Error('');
+let turn = 0;
+let arriving = null; // the timer that says "Loading" when a page takes long
+const takeTurn = () => {
+  clearTimeout(arriving);
+  arriving = null;
+  return ++turn;
+};
+const screen = () => {
+  const mine = turn;
+  return (...nodes) => {
+    if (mine !== turn) throw STALE;
+    main.replaceChildren(...nodes);
+    if (!arriving) return;
+    clearTimeout(arriving);
+    arriving = null;
+    window.scrollTo(0, 0);
+  };
+};
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
 // Builds elements with text only, so titles can never inject markup.
 function h(tag, props = {}, ...kids) {
   const el = document.createElement(tag);
@@ -40,6 +65,7 @@ const query = (o) => new URLSearchParams(Object.entries(o).filter(([, v]) => v !
 
 let toastTimer;
 function toast(text) {
+  if (!text) return;
   const t = $('#toast');
   // An open dialog covers the page, so the message has to sit inside it.
   (openStack.at(-1) || document.body).append(t);
@@ -121,8 +147,7 @@ async function poll() {
       fillErrors();
       document.querySelectorAll(slots).forEach(fillSlot);
       if (Object.keys(downloads).length) next = 5000;
-      // Something finished or left the queue, so its line on Requests is out of date.
-      if (before.some((k) => !downloads[k]) && location.hash === '#/downloads' && !modals.some((d) => d.open)) downloadsPage().catch(() => {});
+      if (before.sort().join() !== Object.keys(downloads).sort().join()) paintDownloads().catch(() => {});
     } catch {
       // The pages show their own errors; the next round tries again.
     }
@@ -186,7 +211,7 @@ async function openReview(item, after) {
   const area = h('textarea', { name: 'text', rows: 5, maxLength: 5000, value: text || '', placeholder: 'Review (optional)', 'aria-label': 'Your review' });
   const send = async (value) => {
     const res = await api('review', { type: item.type, id: item.id, stars: value, text: area.value });
-    Object.assign(item, { stars: res.stars, review: res.review });
+    Object.assign(item, { stars: res.stars, review: res.review, reviewedAt: res.reviewedAt });
     // A library row behind this popup shows the stars too.
     document.querySelectorAll('.item').forEach((el) => {
       if (el.paint && el.shows.key === item.key) {
@@ -235,7 +260,7 @@ function requestButton(item, className = 'get') {
 
 function poster(item, { size = 'w342', button = true, badge = true } = {}) {
   const inner = item.poster
-    ? h('img', { src: `${config.imageBase}/${size}${item.poster}`, alt: '', loading: 'lazy' })
+    ? h('img', { src: `${config.imageBase}/${size}${item.poster}`, alt: '', loading: 'lazy', decoding: 'sync' })
     : h('div', { className: 'blank' }, item.title || '');
   const props = { className: 'poster' };
   if (!button) return h('div', props, inner);
@@ -297,6 +322,10 @@ function card(item) {
 
 const failure = (e, retry) => h('div', { className: 'note' }, h('p', { className: 'warn' }, e.message), retry && h('button', { onclick: retry }, 'Try again'));
 
+// Rows seen before show at once and are only redrawn when something in them changed.
+const rowCache = new Map();
+const ghosts = () => Array.from({ length: 8 }, () => h('div', { className: 'ghost', 'aria-hidden': 'true' }, h('i', {})));
+
 // On a phone a row is a short grid instead of a sideways strip; the rest is one tap away.
 function fold(strip) {
   const hidden = strip.children.length - 4;
@@ -311,25 +340,40 @@ function fold(strip) {
 }
 
 function row(id, title, { ranked = false, empty } = {}) {
-  const strip = h('div', { className: `strip${ranked ? ' ranked' : ''}`, tabIndex: 0, role: 'group', 'aria-label': title }, h('p', { className: 'note' }, 'Loading'));
+  const strip = h('div', { className: `strip${ranked ? ' ranked' : ''}`, tabIndex: 0, role: 'group', 'aria-label': title }, ghosts());
+  strip.classList.add('folded');
   const el = h('section', { className: 'row' }, h('div', { className: 'row-head' }, h('h2', {}, title)), strip);
+  let drawn = '';
+  const draw = (r) => {
+    const print = JSON.stringify(r);
+    if (print === drawn) return;
+    const open = drawn && !strip.classList.contains('folded');
+    drawn = print;
+    if (r.fallback) el.querySelector('h2').textContent = title.replace('Top 10', 'Popular');
+    if (r.fallback) strip.classList.remove('ranked');
+    strip.classList.remove('folded');
+    strip.replaceChildren(...(r.items.length ? r.items.map(card) : [h('p', { className: 'note' }, empty || 'Nothing here right now.')]));
+    el.querySelector('.all')?.remove();
+    const all = !open && fold(strip);
+    if (all) el.append(all);
+  };
+  if (rowCache.has(id)) draw(rowCache.get(id));
   const load = async () => {
     try {
       const r = await api(`row?${query({ id })}`);
-      if (r.fallback) el.querySelector('h2').textContent = title.replace('Top 10', 'Popular');
-      if (r.fallback) strip.classList.remove('ranked');
-      strip.replaceChildren(...(r.items.length ? r.items.map(card) : [h('p', { className: 'note' }, empty || 'Nothing here right now.')]));
-      const all = fold(strip);
-      if (all) el.append(all);
+      rowCache.set(id, r);
+      draw(r);
     } catch (e) {
-      strip.replaceChildren(failure(e, load));
+      if (!drawn) strip.replaceChildren(failure(e, load));
     }
   };
+  let started = null;
+  el.first = () => (drawn ? null : (started ??= load()));
   // Rows further down load as they come near the screen.
   new IntersectionObserver((seen, o) => {
     if (seen.some((s) => s.isIntersecting)) {
       o.disconnect();
-      load();
+      started ??= load();
     }
   }, { rootMargin: '500px' }).observe(el);
   return el;
@@ -372,7 +416,7 @@ function pagedGrid(fetchPage, empty) {
     if (seen.some((x) => x.isIntersecting) && !more.disabled && !failed) load();
   }, { rootMargin: '600px' });
   more.addEventListener('click', load);
-  load();
+  box.first = load();
   return box;
 }
 
@@ -421,6 +465,7 @@ let picked = {}; // discover filters survive moving between pages
 const LANGS = { en: 'English', ko: 'Korean', ja: 'Japanese', es: 'Spanish', fr: 'French', de: 'German', it: 'Italian', hi: 'Hindi', zh: 'Chinese', pt: 'Portuguese', sv: 'Swedish', da: 'Danish' };
 
 async function discover() {
+  const put = screen();
   const results = h('div', {});
   const select = (name, label, options) => {
     const s = h('select', { name }, options.map(([v, t]) => h('option', { value: v }, t)));
@@ -466,9 +511,12 @@ async function discover() {
     select('language', 'Language', [['', 'Any'], ...Object.entries(LANGS)]),
     select('sort', 'Sort by', [['', 'Most popular'], ['rating', 'Highest rated'], ['newest', 'Newest']]));
   form.addEventListener('change', () => { picked = Object.fromEntries(new FormData(form)); show(); });
-  main.replaceChildren(h('div', { className: 'tools' }, filters.button), results);
   draw();
   show();
+  // The part that is on screen first comes in complete, unless it takes long.
+  const top = [...results.children].slice(0, 2).map((el) => (el.first instanceof Function ? el.first() : el.first));
+  await Promise.race([Promise.all(top), sleep(600)]);
+  put(h('div', { className: 'tools' }, filters.button), results);
   try {
     f = await api('filters');
     draw();
@@ -479,22 +527,23 @@ async function discover() {
 }
 
 async function forYou() {
+  const put = screen();
   const r = await api(`row?${query({ id: 'recommended' })}`);
-  main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, `Recommended for ${config.user.name}`)),
+  put(h('div', { className: 'head' }, h('h1', {}, `Recommended for ${config.user.name}`)),
     r.items.length ? h('div', { className: 'grid' }, r.items.map(card))
       : h('p', { className: 'note' }, 'Rate a few titles to get recommendations.'));
 }
 
 async function myList() {
+  const put = screen();
   const r = await api('list');
-  // The person may have moved on while this loaded.
-  if (location.hash !== '#/mylist') return;
-  main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, 'My list')),
+  put(h('div', { className: 'head' }, h('h1', {}, 'My list')),
     r.items.length ? h('div', { className: 'grid' }, r.items.map(card)) : h('p', { className: 'note' }, 'Nothing here yet.'));
 }
 
 const reviewView = { type: '', sort: 'rank' };
 async function reviews() {
+  const put = screen();
   const r = await api('reviews');
   const list = h('div', {});
   const pick = (name, label, options) => {
@@ -522,7 +571,7 @@ async function reviews() {
       : h('p', { className: 'note' }, r.items.length ? 'No reviews of this type yet.' : 'No reviews yet.'));
   };
   const anyRanked = r.items.some((i) => i.rank);
-  const reviewItem = (i) => h('div', { className: anyRanked ? 'item placed' : 'item' },
+  const reviewItem = (i) => h('div', { className: anyRanked ? 'item reviewed placed' : 'item reviewed' },
     anyRanked && h('span', { className: i.rank > 10 ? 'place low' : 'place', 'aria-label': i.rank ? `Number ${i.rank}` : null }, i.rank ? String(i.rank) : ''),
     poster(i, { size: 'w154', badge: false }),
     h('div', {},
@@ -530,19 +579,19 @@ async function reviews() {
       h('p', {}, starRow(i.stars)),
       i.review ? h('p', { className: 'review-text' }, i.review) : ''),
     h('div', { className: 'side' },
-      h('button', { onclick: () => openReview(i, () => reviews().catch((e) => toast(e.message))) }, 'Edit'),
+      h('button', { onclick: () => openReview(i, () => reviews().catch((e) => toast(e.message))) }, 'Edit review'),
       i.rank && r.items.length > 1 ? h('button', { onclick: (e) => attempt(e.currentTarget, async () => {
         await api('rank/again', { type: i.type, id: i.id });
         location.hash = '#/rank';
       }) }, 'Rank again') : ''));
   form.addEventListener('change', (e) => { reviewView[e.target.name] = e.target.value; show(); });
   const strip = h('div', { className: 'strip' }, r.suggestions.map((i) => card(i)));
-  main.replaceChildren(
+  show();
+  put(
     h('div', { className: 'head' }, h('h1', {}, 'My reviews'),
       h('div', { className: 'tools' }, r.unranked ? h('button', { className: 'main', onclick: () => (location.hash = '#/rank') }, 'Start ranking') : '', filters.button)),
     list,
     r.suggestions.length ? h('section', { className: 'section' }, h('h2', {}, 'Watched, not reviewed yet'), strip, fold(strip)) : '');
-  show();
   if (revealing) {
     revealing = false;
     // The list's own background draws the lines between rows, so it waits for them.
@@ -600,9 +649,11 @@ function burst(from) {
 }
 let rankKeys = null;
 async function rank() {
+  const put = screen();
+  const first = await api('rank');
   const hint = h('p', { className: 'note', hidden: true }, 'No ties allowed!');
   const box = h('div', {});
-  main.replaceChildren(h('div', { className: 'head' }, h('div', {}, h('h1', {}, 'Which did you like more?'), hint), h('div', { className: 'tools' })), box);
+  put(h('div', { className: 'head' }, h('div', {}, h('h1', {}, 'Which did you like more?'), hint), h('div', { className: 'tools' })), box);
   const tools = main.querySelector('.tools');
   const send = async (path, body) => {
     if (box.inert) return;
@@ -634,17 +685,19 @@ async function rank() {
     box.replaceChildren(h('div', { className: 'versus' }, side(q.item, true), side(q.other, false)));
     rankKeys = { ArrowLeft: () => choose(true), ArrowRight: () => choose(false) };
   };
-  paint(await api('rank'));
+  paint(first);
 }
 addEventListener('keydown', (e) => {
   if (location.hash !== '#/rank' || openStack.length || e.target.matches('input, textarea, select')) return;
   rankKeys?.[e.key]?.();
 });
 
-function search(q) {
+async function search(q) {
+  const put = screen();
   $('#search input').value = q;
-  main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, `Results for “${q}”`)),
-    pagedGrid((page) => api(`search?${query({ q, page })}`), 'No movies or shows match. Check the spelling or try fewer words.'));
+  const found = pagedGrid((page) => api(`search?${query({ q, page })}`), 'No movies or shows match. Check the spelling or try fewer words.');
+  await found.first;
+  put(h('div', { className: 'head' }, h('h1', {}, `Results for “${q}”`)), found);
 }
 
 const DAY_CHOICES = [7, 14, 30, 60, 90, 180, 365, 730];
@@ -680,7 +733,9 @@ function expiry(e, onChange) {
       h('option', { value: 'never' }, 'Never delete'),
       choices.map((n) => h('option', { value: String(n) }, `${span(n)}${n === usual ? ' (default)' : ''}`)));
     pick.value = e.plan.state === 'kept' ? 'never' : String(own);
+    let chosen = false;
     pick.addEventListener('change', async () => {
+      chosen = true;
       const days = Number(pick.value);
       const next = await attempt(pick, () => api('expiry', { type: e.type, id: e.id, never: pick.value === 'never', days: !days || days === usual ? null : days }));
       if (next) {
@@ -695,7 +750,8 @@ function expiry(e, onChange) {
       }
       onChange();
     });
-    pick.addEventListener('blur', () => pick.disabled || onChange());
+    // Only the dropdown goes back, because redrawing the row would swallow the tap that left it.
+    pick.addEventListener('blur', () => { if (!chosen) pick.replaceWith(button); });
     button.replaceWith(pick);
     pick.focus();
     // Opens the list at once where the browser can; otherwise it takes one more tap.
@@ -705,12 +761,13 @@ function expiry(e, onChange) {
   return line;
 }
 
-// The new season and delete controls, shared by the library and the details.
+// What the library and the details show about keeping a title.
 function controls(e, onChange) {
   // These change files for everyone, so only Jellyfin admins get them.
-  if (!config.user.admin) return [];
+  if (!config.user.admin) return [expiry(e, onChange)];
   return [
     e.follow && followToggle(e, onChange),
+    expiry(e, onChange),
     h('button', { className: 'delete', onclick: () => confirmDelete(e) }, 'Delete'),
   ];
 }
@@ -754,8 +811,6 @@ function libraryItem(e) {
       h('div', {},
         h('h3', {}, e.title || 'Unknown title', e.year ? h('span', { className: 'note' }, ` ${e.year}`) : null, e.stars === null ? null : starRow(e.stars)),
         h('p', { className: 'note' }, `${kind(e)}${e.plan.addedAt ? `, added ${date(e.plan.addedAt)}` : ''}`),
-        expiry(e, paint),
-        progressSlot(e.key),
         e.error && h('p', { className: 'warn' }, `Last delete failed: ${e.error}`),
         e.follow?.error && h('p', { className: 'warn' }, `New season problem: ${e.follow.error}`)),
       h('div', { className: 'side' }, ...controls(e, paint).filter(Boolean)));
@@ -767,6 +822,7 @@ function libraryItem(e) {
 
 const libView = { sort: 'deletion', show: '', type: '', q: '' };
 async function library() {
+  const put = screen();
   const list = h('div', {});
   const pick = (name, label, options) => {
     const s = h('select', { name }, options.map(([v, t]) => h('option', { value: v }, t)));
@@ -783,9 +839,6 @@ async function library() {
     for (const k of ['type', 'show', 'sort']) form.elements[k].value = libView[k];
     load();
   });
-  main.replaceChildren(
-    h('div', { className: 'head' }, h('h1', {}, 'Library'), h('div', { className: 'tools' }, find, filters.button)),
-    list);
   let ticket = 0;
   const load = async () => {
     const mine = ++ticket;
@@ -822,22 +875,28 @@ async function library() {
       typing = setTimeout(load, e.target.name === 'q' ? 250 : 0);
     });
   }
-  await load();
+  const active = h('section', { id: 'downloading' });
+  // Radarr or Sonarr may be slow to answer. The library doesn't wait for long.
+  await Promise.all([load(), Promise.race([paintDownloads(active).catch(() => {}), sleep(700)])]);
+  put(
+    h('div', { className: 'head' }, h('h1', {}, 'Library'), h('div', { className: 'tools' }, find, filters.button)),
+    h('div', { id: 'progress-errors' }), active, list);
+  poll();
 }
 
-async function downloadsPage() {
-  const r = await api('requests');
-  main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, 'Downloads')), h('div', { id: 'progress-errors' }),
-    r.items.length ? h('div', { className: 'lib' }, r.items.map((i) => h('div', { className: 'item' },
-      poster(i, { size: 'w154', badge: false }),
-      h('div', {}, h('h3', {}, i.title, i.year ? h('span', { className: 'note' }, ` ${i.year}`) : null),
-        h('p', { className: 'note' }, `${kind(i)}, added ${date(Date.parse(i.at))}${i.by ? ` by ${i.by}` : ''}`),
-        progressSlot(i.key, true)),
-      h('div', { className: 'side outcome' }, h('span', { className: { Failed: 'warn', Declined: 'warn', 'Available in Jellyfin': 'good' }[i.label] || '' }, i.label)))))
-      : h('p', { className: 'note' }, 'No downloads yet.'));
+// The downloads at the top of the library. Their bars update by themselves, so this is
+// only drawn again when one starts or ends.
+async function paintDownloads(box = $('#downloading')) {
+  if (!box) return;
+  const r = await api('downloading');
+  ({ progress: downloads, errors: downloadErrors } = r);
+  const { items } = r;
+  box.replaceChildren(...(items.length ? [h('h2', {}, 'Downloading'), h('div', { className: 'lib' }, items.map((i) => h('div', { className: 'item' },
+    poster(i, { size: 'w154', badge: false }),
+    h('div', {}, h('h3', {}, i.title, i.year ? h('span', { className: 'note' }, ` ${i.year}`) : null),
+      progressSlot(i.key, true)))))] : []));
   fillErrors();
 }
-
 function accountPanel() {
   return h('section', { className: 'panel' }, h('h2', {}, 'Account'),
     h('p', {}, config.user.name),
@@ -869,8 +928,9 @@ function letterboxdPanel() {
 
 async function settings() {
   // The hourly check may have changed the Letterboxd status since the page was opened.
+  const put = screen();
   config = await api('config');
-  if (!config.user.admin) return main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, 'Settings')), accountPanel(), letterboxdPanel());
+  if (!config.user.admin) return put(h('div', { className: 'head' }, h('h1', {}, 'Settings')), accountPanel(), letterboxdPanel());
   const s = config.settings;
   const c = s.cleanup;
   const num = (name, value, min, max) => h('input', { type: 'number', name, value, min, max, required: true });
@@ -970,7 +1030,7 @@ async function settings() {
       region: charts.region.value.toUpperCase(),
     }, 'Saved.'));
   });
-  main.replaceChildren(h('div', { className: 'head' }, h('h1', {}, 'Settings')), accountPanel(), letterboxdPanel(), cleanup, seasons, charts);
+  put(h('div', { className: 'head' }, h('h1', {}, 'Settings')), accountPanel(), letterboxdPanel(), cleanup, seasons, charts);
 }
 
 // ---------- details ----------
@@ -998,21 +1058,28 @@ async function openTitle(item) {
   if (mine !== opening) return;
   const facts = [t.year, kind(t), t.runtime ? `${t.runtime} min` : null, t.votes >= 10 ? `${t.rating.toFixed(1)}/10` : null, t.genreNames.join(', ')].filter(Boolean).join(' · ');
   const similar = h('div', { className: 'strip' }, t.similar.map(card));
+  const review = h('figure', { className: 'my-review' });
+  const paintReview = () => {
+    review.hidden = !t.review;
+    review.replaceChildren(h('blockquote', {}, `“${t.review}”`), h('figcaption', {}, `You, ${date(t.reviewedAt)}`));
+  };
+  paintReview();
   const planLine = h('div', {});
   const paintPlan = () => {
     if (!t.library) return;
-    planLine.replaceChildren(expiry(t.library, paintPlan), h('div', { className: 'item side', style: 'padding:8px 0;display:flex;flex-wrap:wrap' }, ...controls(t.library, paintPlan).filter(Boolean)));
+    planLine.replaceChildren(h('div', { className: 'plan' }, ...controls(t.library, paintPlan).filter(Boolean)));
   };
   paintPlan();
 
   sheet.replaceChildren(close, h('div', { className: 'sheet' },
     h('div', { className: 'sheet-top' }, thumb(t, { button: false }), h('div', {},
       h('h1', {}, t.title), h('p', { className: 'note' }, facts),
-      h('div', { className: 'line' }, rateButton(t), t.type === 'movie' && requestButton(t, 'main'),
+      h('p', { className: { 'Available in Jellyfin': 'good', 'Partly available in Jellyfin': 'good', Declined: 'warn', 'Download failed': 'warn' }[t.availability] || 'note' }, t.availability),
+      h('div', { className: 'line' }, rateButton(t, paintReview), t.type === 'movie' && requestButton(t, 'main'),
         t.jellyfinId && h('a', { href: jellyfinLink(t.jellyfinId), target: '_blank', rel: 'noopener' }, 'Open in Jellyfin'),
         t.trailer && h('a', { href: t.trailer, target: '_blank', rel: 'noopener' }, 'Watch trailer')),
       progressSlot(t.key, true),
-      t.review ? h('p', { className: 'review-text' }, t.review) : '',
+      review,
       h('p', {}, t.overview || 'No description yet.'),
       t.cast.length ? h('p', { className: 'note' }, `With ${t.cast.join(', ')}`) : '',
       planLine,
@@ -1052,6 +1119,8 @@ sheet.addEventListener('close', () => opening++);
 
 // ---------- start ----------
 function showLogin() {
+  takeTurn();
+  rowCache.clear();
   $('#top').hidden = true;
   closeModals();
   downloads = {};
@@ -1073,20 +1142,26 @@ function showLogin() {
   name.focus();
 }
 
-const pages = { discover, foryou: forYou, mylist: myList, library, reviews, rank, downloads: downloadsPage, settings };
+const pages = { discover, foryou: forYou, mylist: myList, library, reviews, rank, settings };
 async function route() {
   if (!config) return;
   closeModals();
   const [, name, rest] = location.hash.split('/');
+  if (name === 'downloads') return location.replace('#/library'); // it had a page of its own before
   document.querySelectorAll('header a').forEach((a) => (a.hash === `#/${name === 'rank' ? 'reviews' : name || 'discover'}` ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
   if (name !== 'search') $('#search input').value = '';
-  window.scrollTo(0, 0);
-  main.replaceChildren(h('p', { className: 'note' }, 'Loading'));
+  const mine = takeTurn();
+  arriving = setTimeout(() => {
+    main.replaceChildren(h('p', { className: 'note' }, 'Loading'));
+    window.scrollTo(0, 0);
+  }, 700);
   try {
-    if (name === 'search') search(decodeURIComponent(rest || ''));
+    if (name === 'search') await search(decodeURIComponent(rest || ''));
     else await (pages[name] || discover)();
   } catch (e) {
-    if (!$('.login')) main.replaceChildren(failure(e, route));
+    if (mine !== turn) return;
+    clearTimeout(arriving);
+    main.replaceChildren(failure(e, route));
   }
 }
 async function start() {
