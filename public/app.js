@@ -527,7 +527,7 @@ async function reviews() {
   };
   const anyRanked = r.items.some((i) => i.rank);
   const reviewItem = (i) => h('div', { className: anyRanked ? 'item placed' : 'item' },
-    anyRanked && h('span', { className: 'place', 'aria-label': i.rank ? `Number ${i.rank}` : null }, i.rank ? String(i.rank) : ''),
+    anyRanked && h('span', { className: i.rank > 10 ? 'place low' : 'place', 'aria-label': i.rank ? `Number ${i.rank}` : null }, i.rank ? String(i.rank) : ''),
     poster(i, { size: 'w154', badge: false }),
     h('div', {},
       h('h3', {}, i.title, i.year ? h('span', { className: 'note' }, ` ${i.year}`) : null),
@@ -547,9 +547,61 @@ async function reviews() {
     list,
     r.suggestions.length ? h('section', { className: 'section' }, h('h2', {}, 'Watched, not reviewed yet'), strip, fold(strip)) : '');
   show();
+  if (revealing) {
+    revealing = false;
+    // The list's own background draws the lines between rows, so it waits for them.
+    list.firstChild.animate([{ background: 'transparent', borderColor: 'transparent' }, { background: 'transparent', borderColor: 'transparent' }], Math.min(15, r.items.length) * 70 + 310);
+    [...list.querySelectorAll('.item')].slice(0, 15).forEach((el, i) => el.animate(
+      [{ opacity: 0, transform: 'scale(.7)' }, { opacity: 1, transform: 'scale(1.03)', offset: 0.7 }, { opacity: 1, transform: 'none' }],
+      { duration: 380, delay: i * 70, easing: 'ease-out', fill: 'backwards' }));
+  }
 }
 
 // ---------- ranking ----------
+// The button builds up, pops, and the ranking springs out of it.
+let revealing = false;
+async function reveal(button) {
+  const show = () => {
+    Object.assign(reviewView, { type: '', sort: 'rank' });
+    location.hash = '#/reviews';
+  };
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return show();
+  button.disabled = true;
+  button.classList.add('building');
+  const steps = Array.from({ length: 33 }, (_, i) => {
+    const t = i / 32;
+    const shake = i % 2 ? 1 : -1;
+    return { transform: `translateX(${shake * 7 * t * t}px) rotate(${shake * 3 * t * t}deg) scale(${1 + 0.35 * t * t})`, boxShadow: `0 0 ${70 * t}px ${14 * t}px rgb(255 181 71 / ${0.65 * t})` };
+  });
+  await button.animate(steps, { duration: 1700, easing: 'linear', fill: 'forwards' }).finished;
+  if (!button.isConnected) return; // left the page meanwhile
+  burst(button.getBoundingClientRect());
+  await button.animate([{ opacity: 1, transform: 'scale(1.35)' }, { opacity: 0, transform: 'scale(2)' }], { duration: 160, easing: 'ease-out', fill: 'forwards' }).finished;
+  if (!button.isConnected) return;
+  revealing = true;
+  show();
+}
+
+function burst(from) {
+  const sky = h('div', { className: 'burst', 'aria-hidden': 'true' });
+  document.body.append(sky);
+  const colors = ['#ffb547', '#aa5cc3', '#00a4dc', '#ff8674'];
+  const far = Math.min(innerWidth, innerHeight) * 0.55;
+  const flying = Array.from({ length: 40 }, (_, i) => {
+    const bit = h('i', { style: `left:${from.left + from.width / 2}px;top:${from.top + from.height / 2}px;background:${colors[i % colors.length]}` });
+    sky.append(bit);
+    const angle = (i / 40) * 2 * Math.PI + Math.random() * 0.3;
+    const reach = far * (0.45 + Math.random() * 0.55);
+    const x = Math.cos(angle) * reach;
+    const y = Math.sin(angle) * reach;
+    return bit.animate([
+      { transform: 'translate(-50%, -50%) scale(1.4)', opacity: 1 },
+      { transform: `translate(${x}px, ${y}px) rotate(${reach}deg) scale(1)`, opacity: 1, offset: 0.6 },
+      { transform: `translate(${x * 1.1}px, ${y * 1.1 + 60}px) rotate(${reach * 1.6}deg) scale(.3)`, opacity: 0 },
+    ], { duration: 900 + Math.random() * 400, easing: 'cubic-bezier(.15, .8, .4, 1)', fill: 'forwards' }).finished;
+  });
+  Promise.allSettled(flying).then(() => sky.remove());
+}
 let rankKeys = null;
 async function rank() {
   const hint = h('p', { className: 'note', hidden: true }, 'No ties allowed!');
@@ -570,12 +622,13 @@ async function rank() {
   const paint = (q) => {
     tools.replaceChildren(
       h('button', { disabled: !q.canUndo, onclick: () => send('rank/undo', {}) }, 'Undo'),
-      h('button', { onclick: () => (location.hash = '#/reviews') }, q.done ? 'See my ranking' : 'Stop for now'));
+      q.done && q.ranked > 1 ? '' : h('button', { onclick: () => (location.hash = '#/reviews') }, q.done ? 'Back to my reviews' : 'Stop for now'));
     rankKeys = null;
     hint.hidden = !!q.done;
+    main.firstChild.classList.toggle('finished', !!q.done && q.ranked > 1);
     if (q.done) {
       main.querySelector('h1').textContent = q.ranked > 1 ? 'Everything is ranked' : 'Nothing to compare yet';
-      box.replaceChildren(q.ranked > 1 ? '' : h('p', {}, 'Rate at least two movies or shows first.'));
+      box.replaceChildren(q.ranked > 1 ? h('div', { className: 'finale' }, h('button', { className: 'main', onclick: (e) => reveal(e.currentTarget) }, 'See my ranking')) : h('p', {}, 'Rate at least two movies or shows first.'));
       return;
     }
     main.querySelector('h1').textContent = 'Which did you like more?';

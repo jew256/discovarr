@@ -10,7 +10,7 @@ import { recommend } from './lib/recommend.js';
 import { Jellyfin } from './lib/jellyfin.js';
 import { Remover } from './lib/remove.js';
 import { Letterboxd, userName } from './lib/letterboxd.js';
-import { answer, question, undo, unplace, unranked } from './lib/rank.js';
+import { answer, question, rankAgain, stopRankingAgain, undo, unplace, unranked } from './lib/rank.js';
 import { Progress } from './lib/progress.js';
 import { Arr, SeasonWatcher, Sonarr, airedSeasons, followState, isFollowed } from './lib/seasons.js';
 import { SERVICES, Top10 } from './lib/top10.js';
@@ -333,6 +333,8 @@ const routes = {
   },
 
   'GET /api/reviews': async ({ user }) => {
+    // Back on this page without finishing: the title stays where it was.
+    stopRankingAgain(user);
     const place = new Map(user.order.map((key, i) => [key, i + 1]));
     const list = Object.entries(user.reviews);
     const items = await decorate(user, list.map(([, r]) => r.item), { hideDisliked: false });
@@ -399,9 +401,9 @@ const routes = {
   },
   'POST /api/rank/again': async ({ user, body }) => {
     const { key } = refOf(body.type, body.id);
-    unplace(user, key);
+    rankAgain(user, key);
     store.save();
-    return { unranked: unranked(user).length };
+    return {};
   },
 
   'POST /api/request': async ({ body, user }) => {
