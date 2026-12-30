@@ -8,7 +8,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/jew256/discovarr/issues</Support>
   <Project>https://github.com/jew256/discovarr</Project>
-  <Overview>Find, review, rank and download movies and shows through your existing Seerr, with Jellyfin sign-in, with automatic new seasons and optional auto-delete.</Overview>
+  <Overview>Find, review, rank and download movies and shows through your existing Seerr, with Jellyfin sign-in, with automatic new episodes and optional auto-delete.</Overview>
   <Category>MediaApp:Other</Category>
   <WebUI>http://[IP]:[PORT:5056]/</WebUI>
   <Icon>https://raw.githubusercontent.com/jew256/discovarr/master/public/icon.png</Icon>
@@ -20,6 +20,6 @@
   <Config Name="Jellyfin address" Target="JELLYFIN_URL" Default="http://host.docker.internal:8096" Description="Everyone signs in with their Jellyfin account. If Jellyfin has its own IP address, use that instead." Type="Variable" Display="always" Required="true" Mask="false">http://host.docker.internal:8096</Config>
   <Config Name="Jellyfin public address" Target="JELLYFIN_PUBLIC_URL" Default="" Description="Optional. The address you open Jellyfin with, if it differs from the one above." Type="Variable" Display="always" Required="false" Mask="false"/>
   <Config Name="Sonarr address" Target="SONARR_URL" Default="" Description="Only if the page's Settings say it can't use Sonarr. For example http://host.docker.internal:8989" Type="Variable" Display="advanced" Required="false" Mask="false"/>
-  <Config Name="Radarr address" Target="RADARR_URL" Default="" Description="Only if the Downloads page says it can't use Radarr. For example http://host.docker.internal:7878" Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Radarr address" Target="RADARR_URL" Default="" Description="Only if the Library page says it can't use Radarr. For example http://host.docker.internal:7878" Type="Variable" Display="advanced" Required="false" Mask="false"/>
   <Config Name="Seerr user number" Target="SEERR_USER_ID" Default="" Description="Optional. Used for Jellyfin users who have no Seerr account. Without it, only admins and Seerr users can download." Type="Variable" Display="advanced" Required="false" Mask="false"/>
 </Container>

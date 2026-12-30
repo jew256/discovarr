@@ -33,3 +33,15 @@ test('favorites count however long ago they were rated', async () => {
   assert.equal(ranked.length, 24);
   assert.ok(ranked.includes(60), 'new ratings keep their share');
 });
+test('filters go before the cut, and look further when little is left', async () => {
+  const review = { 'movie:1': { stars: 5, at: 1, item: movie(1) } };
+  const pages = [];
+  const seerr = { title: async () => null, list: async (route, { page }) => {
+    pages.push(page);
+    return { items: Array.from({ length: 80 }, (_, i) => ({ ...movie(page * 1000 + i), type: i === 79 ? 'tv' : 'movie', key: `x:${page}:${i}` })) };
+  } };
+  const go = (keep) => recommend(seerr, { reviews: review, watched: new Map(), library: new Map() }, { keep });
+  assert.equal((await go(null)).length, 60);
+  assert.deepEqual(pages, [1]);
+  assert.deepEqual((await go((i) => i.type === 'tv')).map((i) => i.key), ['x:1:79', 'x:2:79']);
+});

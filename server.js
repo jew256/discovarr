@@ -2,17 +2,19 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { Store, lovedByAnyone } from './lib/store.js';
 import { Seerr, SeerrError, normalize } from './lib/seerr.js';
 import { Cleaner, isStored, planFor } from './lib/cleanup.js';
 import { recommend } from './lib/recommend.js';
 import { Jellyfin } from './lib/jellyfin.js';
+import { Copies, choices, tracks } from './lib/copies.js';
 import { Remover } from './lib/remove.js';
 import { Letterboxd, userName } from './lib/letterboxd.js';
 import { answer, question, rankAgain, stopRankingAgain, undo, unplace, unranked } from './lib/rank.js';
 import { Progress } from './lib/progress.js';
-import { Arr, SeasonWatcher, Sonarr, airedSeasons, followState, isFollowed } from './lib/seasons.js';
+import { Arr, EpisodePicker, EpisodeWatcher, Sonarr, followState, isFollowed } from './lib/seasons.js';
 import { SERVICES, Top10 } from './lib/top10.js';
 
 const env = process.env;
@@ -34,8 +36,10 @@ const radarr = new Arr(seerr, 'Radarr', { url: env.RADARR_URL, apiKey: env.RADAR
 const progress = new Progress(seerr, { movie: radarr, tv: sonarr });
 const jellyfin = new Jellyfin(seerr, store, { url: env.JELLYFIN_URL, publicUrl: env.JELLYFIN_PUBLIC_URL, seerrUrl: env.SEERR_URL });
 const remover = new Remover({ store, seerr, radarr, sonarr, jellyfin });
-const watcher = new SeasonWatcher(store, seerr, sonarr);
+const watcher = new EpisodeWatcher(store, seerr, sonarr);
+const picker = new EpisodePicker(store, seerr, sonarr, jellyfin);
 const data = store.data;
+const copies = new Copies(store, jellyfin, env.COPIES_DIR || path.join(dir, 'copies'));
 const letterboxd = new Letterboxd(store, seerr, { base: env.LETTERBOXD_URL, changed: changeReview });
 
 // Every change to a review goes through here, because ratings can protect a title from
@@ -119,6 +123,15 @@ async function seerrUser(user) {
   return Number(env.SEERR_USER_ID) || null;
 }
 
+// Single episodes go straight to Sonarr, because Seerr only knows whole seasons. Accounts whose
+// show requests need approval in Seerr can't use that way around it.
+const MAY_SKIP_APPROVAL = 2 | 16 | 128 | 512; // admin, manage requests, auto-approve, auto-approve shows
+async function mayPickEpisodes(user) {
+  const id = await seerrUser(user);
+  if (id === null) return false;
+  if (id === undefined) return true;
+  return !!((await seerr.cached(`/user/${id}`, null, 5 * 60000)).permissions & MAY_SKIP_APPROVAL);
+}
 
 // ---------- helpers ----------
 const refOf = (type, id) => {
@@ -174,6 +187,19 @@ function discoverQuery(type, q) {
     watchProviders: num(q[`service_${type}`]),
     watchRegion: num(q[`service_${type}`]) && data.settings.region,
   };
+}
+
+// The For you filters. Only what Seerr's lists tell about a title can be used here.
+function keepFor(q) {
+  const tests = [];
+  if (q.type === 'movie' || q.type === 'tv') tests.push((i) => i.type === q.type);
+  // Movies and shows use different ids for the same genre.
+  if (q.genre) tests.push((i) => i.genres.includes(Number(q[`genre_${i.type}`])));
+  if (Number(q.rating)) tests.push((i) => i.votes >= 50 && i.rating >= Number(q.rating));
+  if (Number(q.from)) tests.push((i) => Number(i.year) >= Number(q.from));
+  if (Number(q.to)) tests.push((i) => i.year && Number(i.year) <= Number(q.to));
+  if (q.language) tests.push((i) => i.language === q.language);
+  return tests.length ? (item) => tests.every((t) => t(item)) : null;
 }
 
 const plainRows = {
@@ -254,7 +280,7 @@ const routes = {
 
   'GET /api/row': async ({ q, user }) => {
     if (q.id === 'recommended') {
-      const items = await recommend(seerr, { reviews: user.reviews, order: user.order, watched: await jellyfin.view(user), library: await seerr.library() });
+      const items = await recommend(seerr, { reviews: user.reviews, order: user.order, watched: await jellyfin.view(user), library: await seerr.library() }, { keep: keepFor(q) });
       return { items: await decorate(user, items) };
     }
     if (q.id?.startsWith('top10:')) {
@@ -311,6 +337,7 @@ const routes = {
       reviewedAt: user.reviews[key]?.at || null,
       rank: user.order.indexOf(key) + 1 || null,
       jellyfinId,
+      copy: !!jellyfinId && copies.usable && user.mayCopy !== false,
       tagline: d.tagline || '',
       genreNames: (d.genres || []).map((g) => g.name),
       runtime: d.runtime || d.episodeRunTime?.[0] || null,
@@ -324,6 +351,7 @@ const routes = {
           episodes: s.episodeCount,
           status: seasonStatus[s.seasonNumber] || null,
         })),
+      pickEpisodes: type === 'tv' && (await mayPickEpisodes(user).catch(() => false)),
       follow: type === 'tv' ? followInfo(key, media) : null,
       library: media && isStored(media) ? await libraryEntry(user, key, media) : null,
       similar,
@@ -437,9 +465,71 @@ const routes = {
     const userId = await seerrUser(user);
     if (userId === null) throw new HttpError(403, "Your Jellyfin account isn't in Seerr yet. Ask the admin to import it under Users in Seerr.");
     await seerr.call('POST', '/request', { body: payload, userId });
+    if (data.seasonChoice[`${type}:${id}`] === 'picked') delete data.seasonChoice[`${type}:${id}`];
     seerr.forgetLibrary();
     const lib = await seerr.library().catch(() => null);
     return { status: seerr.statusOf(lib?.get(`${type}:${id}`)) || 'requested' };
+  },
+
+  'GET /api/season': async ({ q, user }) => {
+    const { id } = refOf('tv', q.id);
+    const season = int(Number(q.season), 1, 10000, 'Season');
+    try {
+      return { episodes: await picker.list(user, id, season) };
+    } catch (e) {
+      throw e instanceof SeerrError ? e : new HttpError(502, e.message);
+    }
+  },
+
+  'POST /api/episodes': async ({ body, user }) => {
+    const { id, key } = refOf('tv', body.id);
+    const { episodes } = body;
+    const whole = (n, min) => Number.isInteger(n) && n >= min;
+    if (!Array.isArray(episodes) || !episodes.length || episodes.length > 300 || !episodes.every((e) => whole(e?.season, 1) && whole(e.episode, 0))) {
+      throw bad('Pick at least one episode');
+    }
+    if (!(await mayPickEpisodes(user))) throw new HttpError(403, 'Your downloads need approval in Seerr, which only works for whole seasons.');
+    if ((await seerr.library()).get(key)?.status === 6) throw new HttpError(403, 'This show is blocklisted in Seerr.');
+    const seerrId = await seerrUser(user);
+    if (seerrId && (await seerr.call('GET', `/user/${seerrId}/quota`)).tv?.restricted) throw new HttpError(403, 'You reached your limit for shows in Seerr.');
+    try {
+      await picker.get(id, episodes);
+    } catch (e) {
+      throw e instanceof SeerrError ? e : new HttpError(502, e.message);
+    }
+    return {};
+  },
+
+  'GET /api/copies': async ({ user }) => ({ items: copies.mine(user) }),
+
+  // What a copy can be made of: the episodes of a show, or the sizes and tracks of one file.
+  'GET /api/copies/options': async ({ q, user }) => {
+    const { type, key } = refOf(q.type, q.id);
+    const own = await ownItem(user, key);
+    if (type === 'tv' && !q.item) return { episodes: await copies.episodes(user, own) };
+    const item = await fileOf(user, type, own, q.item);
+    const source = item.MediaSources?.[0];
+    if (!source) throw new HttpError(404, 'Jellyfin has no file for this.');
+    return { original: source.Size || null, choices: choices(source).map(({ id, name, size }) => ({ id, name, size })), ...tracks(source) };
+  },
+  'POST /api/copies': async ({ body, user }) => {
+    const { type, key } = refOf(body.type, body.id);
+    if (!copies.usable) throw new HttpError(501, 'ffmpeg is not installed on this server.');
+    const item = await fileOf(user, type, await ownItem(user, key), body.item);
+    const two = (n) => String(n ?? 0).padStart(2, '0');
+    const title = type === 'movie'
+      ? `${item.Name}${item.ProductionYear ? ` (${item.ProductionYear})` : ''}`
+      : `${item.SeriesName} S${two(item.ParentIndexNumber)}E${two(item.IndexNumber)}`;
+    try {
+      await copies.add(user, item, { key, title, quality: body.quality, audio: body.audio, subtitle: body.subtitle });
+    } catch (e) {
+      throw bad(e.message);
+    }
+    return { items: copies.mine(user) };
+  },
+  'POST /api/copies/remove': async ({ body, user }) => {
+    copies.remove(user, String(body.id));
+    return { items: copies.mine(user) };
   },
 
   // Ends this account's sign-in on every device that uses this page.
@@ -480,7 +570,7 @@ const routes = {
       title: (a, b) => (a.title || '~').localeCompare(b.title || '~'),
     };
     // Infinity - Infinity is NaN, which `||` skips to the next rule.
-    entries.sort(by[q.sort] || by.deletion);
+    entries.sort(by[q.sort] || by.newest);
     const page = entries.slice(offset, offset + limit);
     if (page.some((e) => !e.title)) {
       await seerr.titles(page.filter((e) => !e.title));
@@ -517,17 +607,18 @@ const routes = {
 
   'POST /api/follow': async ({ body }) => {
     const { type, id, key } = refOf(body.type, body.id);
-    if (type !== 'tv' || typeof body.on !== 'boolean') throw bad('Only shows have new seasons');
+    if (type !== 'tv' || typeof body.on !== 'boolean') throw bad('Only shows have new episodes');
     const media = (await seerr.library()).get(key);
     data.seasonChoice[key] = body.on ? 'on' : 'off';
-    // Start from today, so seasons that came out while it was off aren't fetched.
-    if (body.on) data.shows[key] = airedSeasons(await seerr.details(type, id)).at(-1) || 0;
-    else delete data.seasonErrors[key];
+    // It starts from now, so episodes that came out while it was off aren't fetched.
+    delete data.following[key];
+    delete data.seasonErrors[key];
     store.save();
+    if (body.on) watcher.run(key).catch((e) => console.error(e.message));
     let warning = null;
     if (!body.on) {
-      await watcher.stopInSonarr(id, media).catch((e) => {
-        warning = `Turned off here, but Sonarr may still add new seasons by itself. ${e.message}`;
+      await watcher.stop(id, media).catch((e) => {
+        warning = `Turned off here, but Sonarr may still download new episodes by itself. ${e.message}`;
       });
     }
     return { ...followInfo(key, media), warning };
@@ -538,15 +629,12 @@ const routes = {
       log: data.seasonLog.slice(0, 20),
       errors: Object.values(data.seasonErrors),
       checkedAt: data.seasonCheckedAt || null,
-      following: Object.keys(data.shows).length,
       profiles: [],
       sonarrError: null,
     };
     try {
       const server = await sonarr.server();
       out.profiles = await sonarr.profiles(server, 1080);
-      const all = await sonarr.api(server, '/series');
-      out.selfAdding = all.filter((s) => s.monitored && s.monitorNewItems === 'all').length;
     } catch (e) {
       out.sonarrError = e.message;
     }
@@ -592,11 +680,11 @@ const routes = {
     }
     if (body.seasons !== undefined) {
       const s = body.seasons;
-      if (typeof s?.enabled !== 'boolean' || typeof s.includeWatched !== 'boolean') throw bad('Incomplete new season settings');
+      if (typeof s?.enabled !== 'boolean' || typeof s.includeWatched !== 'boolean') throw bad('Incomplete new episode settings');
       if (![1080, 2160].includes(s.minResolution)) throw bad('Quality must be 1080 or 2160');
       if (s.profileId !== null) int(s.profileId, 1, 1e6, 'Profile');
       // Turning it back on starts from today instead of catching up.
-      if (s.enabled && !data.settings.seasons.enabled) data.shows = {};
+      if (s.enabled && !data.settings.seasons.enabled) data.following = {};
       next.seasons = { enabled: s.enabled, includeWatched: s.includeWatched, minResolution: s.minResolution, profileId: s.profileId };
     }
     const restarted = next.seasons.enabled && !data.settings.seasons.enabled;
@@ -606,6 +694,56 @@ const routes = {
     return data.settings;
   },
 };
+
+// The movie or show in Jellyfin that this account can see, if it may take copies.
+async function ownItem(user, key) {
+  const own = (await jellyfin.view(user)).get(key);
+  if (!own) throw new HttpError(404, 'This is not in your Jellyfin library.');
+  if (user.mayCopy === false) throw new HttpError(403, "Your Jellyfin account isn't allowed to download.");
+  return own.itemId;
+}
+async function fileOf(user, type, own, wanted) {
+  const item = await copies.item(user, type === 'movie' ? own : String(wanted)).catch((e) => {
+    throw new HttpError(502, e.message);
+  });
+  const plain = (id) => String(id).replace(/-/g, '').toLowerCase();
+  if (type === 'tv' && plain(item.SeriesId) !== plain(own)) throw bad('Unknown episode');
+  return item;
+}
+
+// Sends a finished copy. Browsers ask for parts of it to pick up a download that broke off.
+function sendCopy(req, res, user, id) {
+  const c = copies.list.find((x) => x.id === id && x.userId === user.id && x.state === 'ready');
+  if (!c) throw new HttpError(404, 'This copy is gone. Make it again from the details.');
+  const { size } = fs.statSync(copies.file(c));
+  const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+  let from = 0;
+  let to = size - 1;
+  const part = !!m && !!(m[1] || m[2]) && (!req.headers['if-range'] || req.headers['if-range'] === `"${c.id}"`);
+  if (part) {
+    from = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]));
+    if (m[1] && m[2]) to = Math.min(to, Number(m[2]));
+    if (from > to) {
+      res.writeHead(416, { ...security, 'Content-Range': `bytes */${size}` });
+      return res.end();
+    }
+  }
+  const plain = c.name.normalize('NFKD').replace(/[^\x20-\x7e]|["\\%]/g, '') || 'copy';
+  const encoded = encodeURIComponent(c.name).replace(/['()*]/g, (x) => `%${x.charCodeAt(0).toString(16).toUpperCase()}`);
+  res.writeHead(part ? 206 : 200, {
+    ...security,
+    'Content-Type': 'video/mp4',
+    'Content-Length': to - from + 1,
+    'Accept-Ranges': 'bytes',
+    ETag: `"${c.id}"`,
+    'Cache-Control': 'private, no-cache',
+    'Content-Disposition': `attachment; filename="${plain}.mp4"; filename*=UTF-8''${encoded}.mp4`,
+    ...(part ? { 'Content-Range': `bytes ${from}-${to}/${size}` } : {}),
+  });
+  if (req.method === 'HEAD') return res.end();
+  // Someone closing the page halfway is not an error.
+  pipeline(fs.createReadStream(copies.file(c), { start: from, end: to }), res, () => {});
+}
 
 const linkView = ({ letterboxd: l }) => (l ? { name: l.name, at: l.at || null, error: l.error || null, unrated: l.unrated || 0 } : null);
 
@@ -689,9 +827,11 @@ async function handle(req, res) {
         'Set-Cookie': `session=${pass}.${sign(pass)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${(8 * WEEK) / 1000}`,
       });
     }
-    if (!Object.hasOwn(routes, id)) throw new HttpError(404, 'Not found');
+    const file = url.pathname === '/api/copies/file' && ['GET', 'HEAD'].includes(req.method);
+    if (!file && !Object.hasOwn(routes, id)) throw new HttpError(404, 'Not found');
     const user = signedIn(req);
     if (!user) throw new HttpError(401, 'Sign in first');
+    if (file) return sendCopy(req, res, user, url.searchParams.get('id'));
     if (adminOnly.has(id) && !user.admin) throw new HttpError(403, 'Only a Jellyfin admin can change this.');
     const q = Object.fromEntries(url.searchParams);
     send(200, await routes[id]({ q, user, body: req.method === 'POST' ? await readBody(req) : null }));
@@ -716,10 +856,10 @@ async function background() {
     for (const user of Object.values(data.users)) {
       if (user.letterboxd) await letterboxd.sync(user).catch((e) => console.error(`Letterboxd for ${user.name}: ${e.message}`));
     }
-    // Learns what people have watched, before the new season check uses it.
+    // Learns what people have watched, before the new episode check uses it.
     await Promise.all(Object.values(data.users).filter((u) => u.token).map((u) => jellyfin.view(u)));
     await cleaner.run();
-    if (Date.now() - data.seasonCheckedAt > 6 * 3600000 || env.CHECK_MINUTES) await watcher.run();
+    if (Date.now() - data.seasonCheckedAt > 6 * 3600000 || !Object.keys(data.following).length || env.CHECK_MINUTES) await watcher.run();
     const lib = await seerr.library();
     const unknown = [...lib].filter(([k, m]) => isStored(m) && !seerr.meta[k]).map(([k]) => {
       const [type, id] = k.split(':');

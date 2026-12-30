@@ -1,4 +1,6 @@
 FROM node:22-alpine
+# Finishes the smaller copies that Jellyfin converts.
+RUN apk add --no-cache ffmpeg
 WORKDIR /app
 COPY package.json server.js ./
 COPY lib ./lib

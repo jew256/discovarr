@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Cleaner, planFor } from '../lib/cleanup.js';
-import { SeasonWatcher, airedSeasons, followState, lowestResolution } from '../lib/seasons.js';
+import { EpisodeWatcher, Sonarr, followState, lowestResolution } from '../lib/seasons.js';
 import { parseNetflix } from '../lib/top10.js';
 import { DEFAULTS } from '../lib/store.js';
 
@@ -76,10 +76,6 @@ test('a profile counts by the worst quality it accepts', () => {
   assert.equal(lowestResolution({ items: [q(0), q(1080)] }), 0);
   assert.equal(lowestResolution({ items: [] }), 0);
 });
-test('only seasons that have premiered count', () => {
-  const s = (seasonNumber, airDate, episodeCount = 8) => ({ seasonNumber, airDate, episodeCount });
-  assert.deepEqual(airedSeasons({ seasons: [s(0, '2020-01-01'), s(1, '2020-01-01'), s(2, '2026-12-29'), s(3, '2027-01-05'), s(4, null)] }, now), [1, 2]);
-});
 test('follow choices', () => {
   const d = make();
   assert.equal(followState('tv:1', { status: 5 }, d), 'library');
@@ -93,53 +89,87 @@ test('follow choices', () => {
   assert.equal(followState('tv:1', { status: 5 }, d), 'library');
   d.seasonChoice['tv:1'] = 'off';
   assert.equal(followState('tv:1', { status: 5 }, d), 'off');
+  d.seasonChoice['tv:1'] = 'picked';
+  assert.equal(followState('tv:1', { status: 5 }, d), 'off');
 });
 
-const watcherWith = ({ profiles, series, seasons }) => {
+// A Sonarr that remembers what it is told.
+const HD = { id: 2, name: 'HD', items: [{ allowed: true, quality: { resolution: 1080 } }] };
+const ANY = { id: 1, name: 'Any', items: [{ allowed: true, quality: { resolution: 480 } }] };
+const watcherWith = ({ profiles = [ANY, HD], series, episodes = [], lib = [['tv:1', media(10, { serviceId: 0, externalServiceId: 77 })]], details = {} }) => {
   const calls = [];
   const data = make();
-  const seerr = {
-    ...fakeSeerr([['tv:1', media(10, { serviceId: 0, seasons: [{ seasonNumber: 1, status: 5 }] })]], calls),
-    async call(method, route, o) {
-      calls.push([method, route, o?.body]);
-      return { name: 'Show', externalIds: { tvdbId: 5 }, seasons: seasons() };
-    },
+  const seerr = { ...fakeSeerr(lib, []), details: async () => ({ name: 'Show', externalIds: { tvdbId: 5 }, ...details }) };
+  const sonarr = new Sonarr(seerr, {});
+  sonarr.server = async () => ({ id: 0, active: 1, setup: { activeDirectory: '/tv', activeProfileId: 1 } });
+  sonarr.api = async (server, route, o) => {
+    const body = o?.body && JSON.parse(o.body);
+    if (o) calls.push([o.method, route, body]);
+    if (route === '/qualityprofile') return profiles;
+    if (route.startsWith('/series/lookup')) return [{ title: 'Show', seasons: [{ seasonNumber: 1 }, { seasonNumber: 2 }] }];
+    if (route.startsWith('/episode?')) return episodes;
+    if (route === '/episode/monitor') for (const e of episodes) if (body.episodeIds.includes(e.id)) e.monitored = body.monitored;
+    if (route === '/series' && o) return (series = { id: 77, ...body });
+    if (route === '/series') return series ? [series] : [];
+    if (route.startsWith('/series/') && o) {
+      // Like Sonarr, a changed season takes its episodes along.
+      for (const s of body.seasons || []) {
+        if (s.monitored !== series.seasons.find((x) => x.seasonNumber === s.seasonNumber).monitored) for (const e of episodes) if (e.seasonNumber === s.seasonNumber) e.monitored = s.monitored;
+      }
+      return (series = body);
+    }
+    return series;
   };
-  const sonarr = {
-    server: async () => ({ id: 0, active: 1 }),
-    profiles: async () => profiles,
-    find: async () => series,
-    change: async (s, id, f) => calls.push(['SONARR', id, f]),
-  };
-  return { calls, data, w: new SeasonWatcher({ data, save() {} }, seerr, sonarr) };
+  return { calls, data, seerr, now: () => series, w: new EpisodeWatcher({ data, save() {} }, seerr, sonarr) };
 };
-const season = (n, d) => ({ seasonNumber: n, episodeCount: 8, airDate: ago(d).slice(0, 10) });
-test('old seasons are left alone, a new one is requested once in 1080p', async () => {
-  let list = [season(1, 900), season(2, 500)];
-  const { calls, data, w } = watcherWith({
-    profiles: [{ id: 2, lowest: 1080 }],
-    series: { id: 77, qualityProfileId: 1, seasons: [1, 2, 3].map((n) => ({ seasonNumber: n })) },
-    seasons: () => list,
-  });
-  await w.run(now);
-  assert.equal(data.shows['tv:1'], 2);
-  assert.ok(!calls.some((c) => c[0] === 'POST'));
-  list = [...list, season(3, 0)];
-  await w.run(now);
-  await w.run(now);
-  const posts = calls.filter((c) => c[0] === 'POST');
-  assert.equal(posts.length, 1);
-  assert.deepEqual(posts[0][2].seasons, [3]);
-  assert.equal(posts[0][2].profileId, 2);
-  assert.deepEqual(calls.find((c) => c[0] === 'SONARR'), ['SONARR', 77, { qualityProfileId: 2 }]);
+const ep = (id, days, extra = {}) => ({ id, seasonNumber: 1, episodeNumber: id, airDateUtc: ago(days), hasFile: false, monitored: false, ...extra });
+const searched = (calls) => calls.filter((c) => c[1] === '/command').flatMap((c) => c[2].episodeIds);
+
+test('new episodes are set up in 1080p, old ones are left alone', async () => {
+  const episodes = [ep(1, 20), ep(2, 10, { hasFile: true }), ep(3, -3), ep(4, -12)];
+  const t = watcherWith({ series: { id: 77, monitored: true, qualityProfileId: 1, seasons: [] }, episodes });
+  await t.w.run(null, now);
+  assert.deepEqual(episodes.map((e) => e.monitored), [false, false, true, false]);
+  assert.equal(t.now().qualityProfileId, 2);
+  assert.deepEqual(searched(t.calls), []);
+  // Out for more than a day without a file: searched once. The next one is close enough now.
+  const later = now + 5 * 86400000;
+  await t.w.run(null, later);
+  await t.w.run(null, later);
+  assert.deepEqual(searched(t.calls), [3]);
+  assert.equal(episodes[3].monitored, true);
+  episodes[2].hasFile = true;
+  await t.w.run(null, later);
+  await t.w.run(null, later);
+  assert.deepEqual(t.data.seasonLog.map((l) => l.episodes), [['S01E03']]);
 });
-test('without a good enough profile nothing is requested, and it retries later', async () => {
-  const { calls, data, w } = watcherWith({ profiles: [], series: {}, seasons: () => [season(1, 900), season(2, 0)] });
-  data.shows['tv:1'] = 1;
-  await w.run(now);
-  assert.ok(!calls.some((c) => c[0] === 'POST'));
-  assert.equal(data.shows['tv:1'], 1);
-  assert.match(data.seasonErrors['tv:1'].message, /1080p or better/);
+test('without a good enough profile nothing is changed, and the reason is kept', async () => {
+  const episodes = [ep(1, -2)];
+  const t = watcherWith({ profiles: [ANY], series: { id: 77, monitored: true, qualityProfileId: 1, seasons: [] }, episodes });
+  await t.w.run(null, now);
+  assert.deepEqual(t.calls, []);
+  assert.match(t.data.seasonErrors['tv:1'].message, /1080p or better/);
+});
+test('a show that is gone comes back with its next season, not halfway through one', async () => {
+  const next = { seasonNumber: 1, episodeNumber: 7, airDate: ago(-2) };
+  const gone = { lib: [['tv:1', { status: 7 }]], episodes: [ep(1, -2)] };
+  const mid = watcherWith({ ...gone, details: { seasons: [{ seasonNumber: 1, airDate: ago(30) }], nextEpisodeToAir: next } });
+  await mid.w.run(null, now);
+  assert.deepEqual(mid.calls, []);
+  const start = watcherWith({ ...gone, details: { seasons: [{ seasonNumber: 2, airDate: ago(-2) }] } });
+  await start.w.run(null, now);
+  const added = start.calls.find((c) => c[0] === 'POST' && c[1] === '/series')[2];
+  assert.equal(added.qualityProfileId, 2);
+  assert.ok(added.seasons.every((s) => !s.monitored));
+  assert.deepEqual(gone.episodes.map((e) => e.monitored), [true]);
+});
+test('turning it off stops later episodes and leaves the ones already out', async () => {
+  const episodes = [ep(1, 20, { monitored: true }), ep(2, 5), ep(3, -3, { monitored: true }), ep(4, 400, { seasonNumber: 0, monitored: true })];
+  const t = watcherWith({ series: { id: 77, status: 'continuing', monitored: true, monitorNewItems: 'all', seasons: [{ seasonNumber: 0, monitored: true }, { seasonNumber: 1, monitored: true }] }, episodes });
+  await t.w.stop(1, media(10, { serviceId: 0, externalServiceId: 77 }), now);
+  assert.deepEqual(episodes.map((e) => e.monitored), [true, false, false, true]);
+  assert.equal(t.now().monitorNewItems, 'none');
+  assert.deepEqual(t.now().seasons.map((s) => s.monitored), [true, false]);
 });
 
 test('the Netflix file gives the newest week for one country, each show once', async () => {

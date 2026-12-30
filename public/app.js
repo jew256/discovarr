@@ -4,7 +4,8 @@ const sheet = $('#sheet');
 const filterBox = $('#filters');
 const reviewBox = $('#review');
 const confirmBox = $('#confirm');
-const modals = [sheet, filterBox, reviewBox, confirmBox];
+const copyBox = $('#copy');
+const modals = [sheet, filterBox, reviewBox, confirmBox, copyBox];
 let config;
 
 // ---------- switching pages ----------
@@ -299,7 +300,9 @@ function heartButton(item) {
 }
 const thumb = (item, options) => h('figure', { className: 'thumb' }, poster(item, options), heartButton(item));
 
-function card(item) {
+// On the pages for browsing, rating and downloading happen in the details.
+const plainCard = (item) => card(item, { acts: false });
+function card(item, { acts = true } = {}) {
   const facts = [item.year, kind(item), item.votes >= 10 && item.rating ? `${item.rating.toFixed(1)}/10` : null, item.watched ? 'watched' : null].filter(Boolean).join(', ');
   const el = h('article', { className: 'card' });
   el.shows = item;
@@ -313,7 +316,7 @@ function card(item) {
       progressSlot(item.key),
       h('p', { className: 'name' }, item.title),
       h('p', { className: 'note' }, facts),
-      h('div', { className: 'acts' }, rateButton(item), requestButton(item)));
+      acts ? h('div', { className: 'acts' }, rateButton(item), requestButton(item)) : '');
   }
   if (item.rank) el.append(h('div', { className: `rank${item.rank > 9 ? ' wide' : ''}`, 'aria-label': `Number ${item.rank}` }, String(item.rank)));
   el.append(body);
@@ -340,7 +343,7 @@ function fold(strip) {
 }
 
 function row(id, title, { ranked = false, empty } = {}) {
-  const strip = h('div', { className: `strip${ranked ? ' ranked' : ''}`, tabIndex: 0, role: 'group', 'aria-label': title }, ghosts());
+  const strip = h('div', { className: `strip${ranked ? ' ranked ten' : ''}`, tabIndex: 0, role: 'group', 'aria-label': title }, ghosts());
   strip.classList.add('folded');
   const el = h('section', { className: 'row' }, h('div', { className: 'row-head' }, h('h2', {}, title)), strip);
   let drawn = '';
@@ -349,10 +352,10 @@ function row(id, title, { ranked = false, empty } = {}) {
     if (print === drawn) return;
     const open = drawn && !strip.classList.contains('folded');
     drawn = print;
-    if (r.fallback) el.querySelector('h2').textContent = title.replace('Top 10', 'Popular');
+    if (r.fallback) el.querySelector('h2').textContent = title.replace('Top', 'Popular');
     if (r.fallback) strip.classList.remove('ranked');
     strip.classList.remove('folded');
-    strip.replaceChildren(...(r.items.length ? r.items.map(card) : [h('p', { className: 'note' }, empty || 'Nothing here right now.')]));
+    strip.replaceChildren(...(r.items.length ? r.items.map(plainCard) : [h('p', { className: 'note' }, empty || 'Nothing here right now.')]));
     el.querySelector('.all')?.remove();
     const all = !open && fold(strip);
     if (all) el.append(all);
@@ -379,7 +382,7 @@ function row(id, title, { ranked = false, empty } = {}) {
   return el;
 }
 
-function pagedGrid(fetchPage, empty) {
+function pagedGrid(fetchPage, empty, draw = card) {
   const grid = h('div', { className: 'grid' });
   const more = h('button', { className: 'more', hidden: true }, 'Show more');
   const box = h('div', {}, grid, more);
@@ -396,7 +399,7 @@ function pagedGrid(fetchPage, empty) {
       for (const i of r.items) {
         if (seen.has(i.key)) continue;
         seen.add(i.key);
-        grid.append(card(i));
+        grid.append(draw(i));
       }
       if (!seen.size && !r.more) box.replaceChildren(h('p', { className: 'note' }, empty));
       more.hidden = !r.more;
@@ -479,11 +482,11 @@ async function discover() {
     row('recommended', 'Recommended for you', { empty: 'Rate a few titles to get recommendations.' }),
     ...config.settings.services.map((id) => {
       const s = config.services.find((x) => x.id === id);
-      return row(`top10:${id}:tv`, `Top 10 shows on ${s.name}`, { ranked: true });
+      return row(`top10:${id}:tv`, `Top shows on ${s.name}`, { ranked: true });
     }),
     ...config.settings.services.map((id) => {
       const s = config.services.find((x) => x.id === id);
-      return row(`top10:${id}:movie`, `Top 10 movies on ${s.name}`, { ranked: true });
+      return row(`top10:${id}:movie`, `Top movies on ${s.name}`, { ranked: true });
     }),
     row('trending', 'Trending today'),
     row('popular-movies', 'Popular movies'),
@@ -498,7 +501,7 @@ async function discover() {
     const s = f.services.find((x) => x.name === picked.service) || {};
     results.replaceChildren(pagedGrid(
       (page) => api(`discover?${query({ ...picked, genre_movie: g.movie, genre_tv: g.tv, service_movie: s.movie, service_tv: s.tv, page })}`),
-      'No titles match these filters. Try removing one.'));
+      'No titles match these filters. Try removing one.', plainCard));
   };
   const filters = filterButton(form, () => { picked = {}; draw(); show(); });
   const draw = () => form.replaceChildren(
@@ -526,12 +529,47 @@ async function discover() {
   }
 }
 
+let forYouPicked = {};
 async function forYou() {
   const put = screen();
-  const r = await api(`row?${query({ id: 'recommended' })}`);
-  put(h('div', { className: 'head' }, h('h1', {}, `Recommended for ${config.user.name}`)),
-    r.items.length ? h('div', { className: 'grid' }, r.items.map(card))
-      : h('p', { className: 'note' }, 'Rate a few titles to get recommendations.'));
+  const results = h('div', {});
+  let genres = [];
+  const form = h('form', { className: 'filters', 'aria-label': 'Filters', onsubmit: (e) => e.preventDefault() });
+  const select = (name, label, options) => {
+    const s = h('select', { name }, options.map(([v, t]) => h('option', { value: v }, t)));
+    s.value = forYouPicked[name] || '';
+    return h('label', {}, label, s);
+  };
+  const year = (name, label) => h('label', {}, label, h('input', { type: 'number', name, min: 1900, max: 2100, placeholder: 'Any', value: forYouPicked[name] || '' }));
+  const draw = () => form.replaceChildren(
+    select('type', 'Type', [['', 'Movies and shows'], ['movie', 'Movies'], ['tv', 'Shows']]),
+    select('genre', 'Genre', [['', 'Any'], ...genres.map((g) => [g.name, g.name])]),
+    select('rating', 'Rated at least', [['', 'Any'], ...[5, 6, 7, 8].map((n) => [String(n), `${n} out of 10`])]),
+    year('from', 'From year'), year('to', 'To year'),
+    select('language', 'Language', [['', 'Any'], ...Object.entries(LANGS)]));
+  let ticket = 0;
+  const load = async () => {
+    const mine = ++ticket;
+    const count = Object.values(forYouPicked).filter(Boolean).length;
+    filters.paint(count);
+    const g = genres.find((x) => x.name === forYouPicked.genre) || {};
+    try {
+      const r = await api(`row?${query({ id: 'recommended', ...forYouPicked, genre_movie: g.movie, genre_tv: g.tv })}`);
+      if (mine !== ticket) return;
+      results.replaceChildren(r.items.length ? h('div', { className: 'grid' }, r.items.map(plainCard))
+        : h('p', { className: 'note' }, count ? 'Nothing recommended matches these filters. Try removing one.' : 'Rate a few titles to get recommendations.'));
+    } catch (e) {
+      if (mine === ticket) results.replaceChildren(failure(e, load));
+    }
+  };
+  const filters = filterButton(form, () => { forYouPicked = {}; draw(); load(); });
+  form.addEventListener('change', () => { forYouPicked = Object.fromEntries(new FormData(form)); load(); });
+  draw();
+  const names = api('filters').then((f) => { genres = f.genres; draw(); }, (e) => toast(e.message));
+  // A genre is only a name until the list is there.
+  if (forYouPicked.genre) await names;
+  await load();
+  put(h('div', { className: 'head' }, h('h1', {}, `Recommended for ${config.user.name}`), h('div', { className: 'tools' }, filters.button)), results);
 }
 
 async function myList() {
@@ -779,7 +817,7 @@ function confirmDelete(e) {
     toast(`${e.title} deleted`);
     // Everything on screen that still shows the title as being in the library.
     document.querySelectorAll('.item, .card').forEach((el) => {
-      if (el.shows?.key === e.key) el.classList.contains('item') ? el.remove() : el.replaceWith(card(Object.assign(el.shows, { status: null, jellyfinId: null })));
+      if (el.shows?.key === e.key) el.classList.contains('item') ? el.remove() : el.replaceWith(card(Object.assign(el.shows, { status: null, jellyfinId: null }), { acts: !!el.querySelector('.acts') }));
     });
     if (sheet.open) openTitle(e);
   }) }, 'Delete');
@@ -791,7 +829,7 @@ function confirmDelete(e) {
 }
 
 function followToggle(e, onChange) {
-  return h('label', { className: 'toggle', title: 'Download new seasons when they premiere' },
+  return h('label', { className: 'toggle', title: 'Download new episodes when they premiere' },
     h('input', { type: 'checkbox', checked: e.follow.on, onchange: async (ev) => {
       const box = ev.target;
       const next = await attempt(box, () => api('follow', { type: e.type, id: e.id, on: box.checked }));
@@ -799,7 +837,7 @@ function followToggle(e, onChange) {
       if (next?.warning) toast(next.warning);
       onChange?.();
       box.checked = e.follow.on;
-    } }), 'Get new seasons');
+    } }), 'Get new episodes');
 }
 
 function libraryItem(e) {
@@ -812,7 +850,7 @@ function libraryItem(e) {
         h('h3', {}, e.title || 'Unknown title', e.year ? h('span', { className: 'note' }, ` ${e.year}`) : null, e.stars === null ? null : starRow(e.stars)),
         h('p', { className: 'note' }, `${kind(e)}${e.plan.addedAt ? `, added ${date(e.plan.addedAt)}` : ''}`),
         e.error && h('p', { className: 'warn' }, `Last delete failed: ${e.error}`),
-        e.follow?.error && h('p', { className: 'warn' }, `New season problem: ${e.follow.error}`)),
+        e.follow?.error && h('p', { className: 'warn' }, `New episode problem: ${e.follow.error}`)),
       h('div', { className: 'side' }, ...controls(e, paint).filter(Boolean)));
   };
   paint();
@@ -820,7 +858,7 @@ function libraryItem(e) {
   return el;
 }
 
-const libView = { sort: 'deletion', show: '', type: '', q: '' };
+const libView = { sort: 'newest', show: '', type: '', q: '' };
 async function library() {
   const put = screen();
   const list = h('div', {});
@@ -832,17 +870,17 @@ async function library() {
   const form = h('form', { className: 'filters', 'aria-label': 'Library filters', onsubmit: (e) => e.preventDefault() },
     pick('type', 'Type', [['', 'All'], ['movie', 'Movies'], ['tv', 'Shows']]),
     pick('show', 'Show', [['', 'Everything'], ['soon', 'Deleted within 30 days'], ['kept', 'Kept']]),
-    pick('sort', 'Sort by', [['deletion', 'Deleted soonest'], ['oldest', 'Oldest first'], ['newest', 'Newest first'], ['title', 'Title']]));
+    pick('sort', 'Sort by', [['newest', 'Newest first'], ['oldest', 'Oldest first'], ['deletion', 'Deleted soonest'], ['title', 'Title']]));
   const find = h('input', { type: 'search', name: 'q', value: libView.q, placeholder: 'Find in library', 'aria-label': 'Find in library' });
   const filters = filterButton(form, () => {
-    Object.assign(libView, { type: '', show: '', sort: 'deletion' });
+    Object.assign(libView, { type: '', show: '', sort: 'newest' });
     for (const k of ['type', 'show', 'sort']) form.elements[k].value = libView[k];
     load();
   });
   let ticket = 0;
   const load = async () => {
     const mine = ++ticket;
-    filters.paint([libView.type, libView.show, libView.sort !== 'deletion'].filter(Boolean).length);
+    filters.paint([libView.type, libView.show, libView.sort !== 'newest'].filter(Boolean).length);
     const box = h('div', { className: 'lib' });
     const more = h('button', { className: 'more', hidden: true }, 'Show more');
     const next = async () => {
@@ -992,13 +1030,13 @@ async function settings() {
   const quality = h('select', { name: 'minResolution' }, h('option', { value: '1080' }, '1080p or better'), h('option', { value: '2160' }, '4K only'));
   quality.value = String(n.minResolution);
   const seasons = h('form', { className: 'panel' },
-    h('h2', {}, 'New seasons'),
-    check('enabled', n.enabled, 'Download new seasons of shows in my library'),
-    check('includeWatched', n.includeWatched, 'Also for shows that were watched before but are gone now'),
+    h('h2', {}, 'New episodes'),
+    check('enabled', n.enabled, 'Download new episodes of shows in my library'),
+    check('includeWatched', n.includeWatched, 'Also new seasons of shows that were watched before but are gone now'),
     field('Only download in', quality),
     field('Sonarr quality profile', profile),
     seasonInfo,
-    h('div', {}, h('button', { className: 'main' }, 'Save new seasons')));
+    h('div', {}, h('button', { className: 'main' }, 'Save new episodes')));
   seasons.addEventListener('submit', (e) => {
     e.preventDefault();
     attempt(e.submitter, () => save({ seasons: {
@@ -1010,16 +1048,15 @@ async function settings() {
     profile.append(...r.profiles.map((p) => h('option', { value: String(p.id) }, `${p.name} (${p.lowest === 2160 ? '4K' : `${p.lowest}p`} and up)`)));
     profile.value = n.profileId ? String(n.profileId) : '';
     const out = [];
-    if (r.sonarrError) out.push(h('p', { className: 'warn' }, `${r.sonarrError}. New seasons can't be downloaded until this works.`));
+    if (r.sonarrError) out.push(h('p', { className: 'warn' }, `${r.sonarrError}. New episodes can't be downloaded until this works.`));
     else if (!r.profiles.length) out.push(h('p', { className: 'warn' }, 'Sonarr has no quality profile that only accepts 1080p or better. Add one in Sonarr under Settings, Profiles.'));
-    if (r.selfAdding) out.push(h('p', { className: 'soon' }, `${plural(r.selfAdding, 'show')} may get new seasons below this quality, because Sonarr also adds them. Set “Monitor New Seasons” to “None” there.`));
     out.push(...r.errors.map((e) => h('p', { className: 'warn' }, `${e.title}: ${e.message}`)));
-    if (r.log.length) out.push(h('h3', {}, 'Downloaded automatically'), h('ul', { className: 'plain' }, r.log.map((l) => h('li', {}, `${l.title}, season ${l.seasons.join(', ')}, ${date(l.at)}`))));
+    if (r.log.length) out.push(h('h3', {}, 'Downloaded automatically'), h('ul', { className: 'plain' }, r.log.map((l) => h('li', {}, `${l.title}, ${l.episodes ? l.episodes.join(', ') : `season ${l.seasons.join(', ')}`}, ${date(l.at)}`))));
     seasonInfo.replaceChildren(...out);
   }).catch((e) => seasonInfo.replaceChildren(failure(e)));
 
   const charts = h('form', { className: 'panel' },
-    h('h2', {}, 'Top 10 rows'),
+    h('h2', {}, 'Top rows'),
     h('div', { className: 'choices' }, config.services.map((x) => check(x.id, s.services.includes(x.id), x.name))),
     field('Country', h('input', { name: 'region', value: s.region, maxLength: 2, size: 4, required: true, pattern: '[A-Za-z]{2}', title: 'Two letters, such as US' })),
     h('div', {}, h('button', { className: 'main' }, 'Save rows')));
@@ -1082,38 +1119,204 @@ async function openTitle(item) {
       review,
       h('p', {}, t.overview || 'No description yet.'),
       t.cast.length ? h('p', { className: 'note' }, `With ${t.cast.join(', ')}`) : '',
+      t.copy ? copySlot(t) : '',
       planLine,
       t.follow && !t.library && config.user.admin ? h('div', { className: 'line' }, followToggle(t)) : ''))
     , t.type === 'tv' && seasonPicker(t),
     t.similar.length ? h('section', {}, h('h2', {}, 'More like this'), similar, fold(similar)) : ''));
 }
 
-function seasonPicker(t) {
-  const open = t.seasons.filter((s) => !s.status || s.status === 'partial');
-  const go = h('button', { className: 'main', disabled: true }, 'Pick seasons to download');
-  const boxes = [];
-  const count = () => {
-    const n = boxes.filter((b) => b.checked).length;
-    go.disabled = !n || t.status === 'blocklisted';
-    go.textContent = n ? `Download ${plural(n, 'season')}` : 'Pick seasons to download';
+const STATES = { have: 'In library', downloading: 'Downloading', planned: 'Downloads when it airs' };
+
+// ---------- copies for this device ----------
+let copies = [];
+let copyTimer;
+function setCopies(items) {
+  const before = new Map(copies.map((c) => [c.id, c.state]));
+  copies = items;
+  document.querySelectorAll('[data-copies]').forEach(fillCopies);
+  for (const c of copies) if (c.state === 'ready' && before.has(c.id) && before.get(c.id) !== 'ready') toast(`${c.title} is ready to download`);
+  clearTimeout(copyTimer);
+  if (copies.some((c) => !['ready', 'failed'].includes(c.state))) copyTimer = setTimeout(loadCopies, 4000);
+}
+async function loadCopies() {
+  if (!config) return;
+  try {
+    setCopies((await api('copies')).items);
+  } catch {
+    if (config) copyTimer = setTimeout(loadCopies, 30000);
+  }
+}
+// The button, with what was already made of this title above it.
+function copySlot(t) {
+  const list = h('div', { className: 'copies', 'data-copies': t.key });
+  fillCopies(list);
+  loadCopies();
+  return h('div', { className: 'copy' }, list, h('button', { 'aria-haspopup': 'dialog', onclick: () => openCopy(t) }, 'Download to this device'));
+}
+function fillCopies(el) {
+  const mine = copies.filter((c) => c.key === el.dataset.copies);
+  const print = JSON.stringify(mine);
+  if (el.print === print) return;
+  el.print = print;
+  el.replaceChildren(...mine.map((c) => {
+    const episode = /S\d+E\d+$/.exec(c.title)?.[0];
+    const name = [episode, c.quality].filter(Boolean).join(', ');
+    const drop = h('button', { 'aria-label': `${c.state === 'ready' || c.state === 'failed' ? 'Remove' : 'Cancel'} ${name}`, onclick: () => attempt(drop, async () => setCopies((await api('copies/remove', { id: c.id })).items)) }, c.state === 'ready' || c.state === 'failed' ? 'Remove' : 'Cancel');
+    if (c.state === 'ready') {
+      return h('div', { className: 'copy-row' }, h('a', { className: 'save', href: `/api/copies/file?id=${c.id}` }, `Save ${name} (${gb(c.size)})`), drop);
+    }
+    const text = {
+      waiting: 'Waiting for another copy',
+      converting: ['Preparing', c.seconds !== null && `${duration(c.seconds)} left`].filter(Boolean).join(', '),
+      finishing: 'Almost ready',
+      failed: c.error,
+    }[c.state];
+    return h('div', { className: 'copy-row' }, h('div', {},
+      c.state === 'failed' ? '' : bar({ state: c.state === 'converting' ? 'downloading' : c.state === 'finishing' ? 'importing' : 'waiting', percent: c.percent }, `${name} progress`),
+      h('p', { className: c.state === 'failed' ? 'warn' : 'note' }, `${name}: ${text}`)), drop);
+  }));
+}
+
+function openCopy(t) {
+  const body = h('div', { className: 'review-body' }, h('p', { className: 'note' }, 'Loading'));
+  const pick = (label, options, onchange) => {
+    const s = h('select', { onchange }, options.map(([v, text]) => h('option', { value: String(v) }, text)));
+    return { s, el: h('label', { className: 'field' }, label, s) };
   };
-  const list = h('div', { className: 'seasons' }, t.seasons.map((s) => {
+  let asked = 0;
+  const fileOptions = async (box, item) => {
+    const mine = ++asked;
+    box.replaceChildren(h('p', { className: 'note' }, 'Loading'));
+    let o;
+    try {
+      o = await api(`copies/options?${query({ type: t.type, id: t.id, item })}`);
+    } catch (e) {
+      if (mine === asked) box.replaceChildren(failure(e, () => fileOptions(box, item)));
+      return;
+    }
+    if (mine !== asked) return;
+    if (!o.choices.length) return box.replaceChildren(h('p', {}, 'This file is already about as small as a copy would be.'));
+    const audio = o.audio.length > 1 && pick('Audio', o.audio.map((a) => [a.index, a.name]));
+    if (audio) audio.s.value = String(o.defaultAudio);
+    const subs = o.subtitles.length > 0 && pick('Subtitles', [['', 'None'], ...o.subtitles.map((s) => [s.index, s.name])]);
+    box.replaceChildren(...[audio && audio.el, subs && subs.el,
+      h('div', { className: 'sizes' }, o.choices.map((c) => {
+        const b = h('button', { onclick: () => attempt(b, async () => {
+          const r = await api('copies', { type: t.type, id: t.id, item, quality: c.id, audio: audio ? Number(audio.s.value) : null, subtitle: subs && subs.s.value ? Number(subs.s.value) : null });
+          copyBox.close();
+          setCopies(r.items);
+        }) }, h('b', {}, c.name), h('span', {}, `about ${gb(c.size)}`));
+        return b;
+      })),
+      o.original ? h('p', { className: 'note' }, `Original: ${gb(o.original)}`) : ''].filter(Boolean));
+  };
+  copyBox.replaceChildren(
+    h('div', { className: 'filter-head' }, h('h2', {}, 'Download to this device'), h('button', { onclick: () => copyBox.close() }, 'Close')), body);
+  openModal(copyBox);
+  if (t.type === 'movie') return fileOptions(body);
+  const start = async () => {
+    try {
+      const { episodes } = await api(`copies/options?${query({ type: t.type, id: t.id })}`);
+      if (!episodes.length) return body.replaceChildren(h('p', {}, 'No episodes in your library.'));
+      const box = h('div', { className: 'copy-file' });
+      const which = pick('Episode', episodes.map((e) => [e.itemId, `${e.season === 0 ? 'Special' : `S${e.season}`} E${e.episode ?? '?'}: ${e.title}`]), () => fileOptions(box, which.s.value));
+      body.replaceChildren(which.el, box);
+      await fileOptions(box, which.s.value);
+    } catch (e) {
+      body.replaceChildren(failure(e, start));
+    }
+  };
+  start();
+}
+
+function seasonPicker(t) {
+  const go = h('button', { className: 'main' });
+  const seasons = []; // { box, number, episodes: [{ box, number }] }
+  const count = () => {
+    const whole = seasons.filter((s) => s.box.checked).length;
+    const single = seasons.filter((s) => !s.box.checked).flatMap((s) => s.episodes).filter((e) => e.box.checked).length;
+    go.disabled = !(whole || single) || t.status === 'blocklisted';
+    go.textContent = whole || single
+      ? `Download ${[whole && plural(whole, 'season'), single && plural(single, 'episode')].filter(Boolean).join(' and ')}`
+      : `Pick seasons${t.pickEpisodes ? ' or episodes' : ''}`;
+  };
+  const list = h('div', { className: 'seasons' }, t.seasons.flatMap((s) => {
     const free = !s.status;
-    const box = h('input', { type: 'checkbox', value: String(s.number), disabled: !free, onchange: count });
-    if (free) boxes.push(box);
-    return h('label', { className: 'check' }, box, h('span', {}, s.name || `Season ${s.number}`, h('br'),
-      h('span', { className: 'note' }, s.status ? STATUS[s.status] : plural(s.episodes, 'episode'))));
+    const me = { number: s.number, episodes: [] };
+    const note = h('span', { className: 'note' }, s.status ? STATUS[s.status] : plural(s.episodes, 'episode'));
+    me.note = note;
+    me.box = h('input', { type: 'checkbox', disabled: !free, onchange: () => {
+      me.episodes.forEach((e) => { if (!e.box.disabled) e.box.checked = me.box.checked; });
+      me.box.indeterminate = false;
+      count();
+    } });
+    seasons.push(me);
+    const name = h('label', { className: 'check' }, me.box, h('span', {}, s.name || `Season ${s.number}`, h('br'), note));
+    if (!t.pickEpisodes || !s.episodes) return [h('div', { className: 'season' }, name)];
+
+    const panel = h('div', { className: 'episodes', id: `episodes-${s.number}`, hidden: true });
+    // All of them ticked is the same as the season. Some of them shows as a dash.
+    const follow = () => {
+      const open = me.episodes.filter((e) => !e.box.disabled);
+      const on = open.filter((e) => e.box.checked).length;
+      if (free) {
+        me.box.checked = on > 0 && on === me.episodes.length;
+        me.box.indeterminate = on > 0 && !me.box.checked;
+      }
+      count();
+    };
+    me.load = async () => {
+      panel.replaceChildren(h('p', { className: 'note' }, 'Loading'));
+      try {
+        const { episodes } = await api(`season?${query({ id: t.id, season: s.number })}`);
+        me.episodes = episodes.map((e) => ({ number: e.number, state: e.state, box: h('input', { type: 'checkbox', disabled: !!e.state, checked: me.box.checked && !e.state, onchange: follow }), e }));
+        panel.replaceChildren(...me.episodes.map(({ box, e }) => h('label', { className: 'check' }, box,
+          h('span', {}, `${e.number}. ${e.title || 'Untitled'}`, h('br'),
+            h('span', { className: 'note' }, [e.airDate ? date(`${e.airDate.slice(0, 10)}T12:00`) : 'No date yet', STATES[e.state]].filter(Boolean).join(' · '))))));
+        if (!episodes.length) panel.replaceChildren(h('p', { className: 'note' }, 'No episodes announced yet.'));
+      } catch (e) {
+        panel.replaceChildren(failure(e, me.load));
+      }
+    };
+    const toggle = h('button', { 'aria-expanded': 'false', 'aria-controls': panel.id, 'aria-label': `Episodes of ${s.name || `season ${s.number}`}`, onclick: () => {
+      panel.hidden = !panel.hidden;
+      toggle.setAttribute('aria-expanded', String(!panel.hidden));
+      if (!panel.hidden && !me.episodes.length) me.load();
+    } }, 'Episodes');
+    return [h('div', { className: 'season' }, name, toggle), panel];
   }));
   go.addEventListener('click', () => attempt(go, async () => {
-    const seasons = boxes.filter((b) => b.checked).map((b) => Number(b.value));
-    await api('request', { type: 'tv', id: t.id, seasons });
-    toast(`Downloading ${t.title}, ${plural(seasons.length, 'season')}`);
+    const whole = seasons.filter((s) => s.box.checked);
+    const some = seasons.filter((s) => !s.box.checked && s.episodes.some((e) => e.box.checked));
+    const episodes = some.flatMap((s) => s.episodes.filter((e) => e.box.checked).map((e) => ({ season: s.number, episode: e.number })));
+    if (whole.length) {
+      await api('request', { type: 'tv', id: t.id, seasons: whole.map((s) => s.number) });
+      for (const s of whole) {
+        s.box.checked = false;
+        s.box.disabled = true;
+        s.note.textContent = 'Downloading';
+        for (const e of s.episodes) Object.assign(e.box, { checked: false, disabled: true });
+      }
+    }
+    if (episodes.length) {
+      await api('episodes', { id: t.id, episodes });
+      for (const s of some) {
+        s.box.indeterminate = false;
+        for (const e of s.episodes) if (e.box.checked) Object.assign(e.box, { checked: false, disabled: true });
+      }
+    }
+    toast(`Downloading ${t.title}, ${[whole.length && plural(whole.length, 'season'), episodes.length && plural(episodes.length, 'episode')].filter(Boolean).join(' and ')}`);
     poll();
-    boxes.filter((b) => b.checked).forEach((b) => { b.checked = false; b.disabled = true; });
   }).then(count));
+  count();
+  const boxes = () => seasons.map((s) => s.box).filter((b) => !b.disabled);
   return h('section', { className: 'section', style: 'margin:0' }, h('h2', {}, 'Seasons'),
     t.seasons.length ? list : h('p', { className: 'note' }, 'No seasons announced yet.'),
-    open.length ? h('div', { className: 'line' }, go, boxes.length > 1 && h('button', { onclick: () => { const all = boxes.every((b) => b.checked || b.disabled); boxes.forEach((b) => !b.disabled && (b.checked = !all)); count(); } }, 'Select all')) : '');
+    boxes().length || (t.pickEpisodes && t.seasons.length) ? h('div', { className: 'line' }, go, boxes().length > 1 && h('button', { onclick: () => {
+      const all = boxes().every((b) => b.checked);
+      for (const b of boxes()) if (b.checked === all) b.click();
+    } }, 'Select all')) : '');
 }
 sheet.addEventListener('close', () => opening++);
 
@@ -1124,6 +1327,8 @@ function showLogin() {
   $('#top').hidden = true;
   closeModals();
   downloads = {};
+  copies = [];
+  clearTimeout(copyTimer);
   config = null;
   const name = h('input', { name: 'name', autocomplete: 'username', autocapitalize: 'none', required: true });
   const pass = h('input', { type: 'password', name: 'password', autocomplete: 'current-password' });
