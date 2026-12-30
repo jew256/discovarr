@@ -708,8 +708,8 @@ function planText(e) {
   const left = Math.max(0, Math.ceil((p.deleteAt - Date.now()) / DAY));
   switch (p.state) {
     case 'kept': return ['Never deletes', 'note'];
-    case 'liked': return ['Automatically preventing deletion because of a rating of 4 stars or more', 'good'];
-    case 'unmanaged': return [`Not linked to ${e.type === 'movie' ? 'Radarr' : 'Sonarr'}, so auto-delete skips it`, 'note'];
+    case 'liked': return ['Not deleting due to high rating', 'good'];
+    case 'unmanaged': return [`Not deleting, not linked to ${e.type === 'movie' ? 'Radarr' : 'Sonarr'}`, 'note'];
     case 'undated': return ['Seerr has no added date, so it stays', 'note'];
     case 'busy': return ['Downloading, so it stays for now', 'note'];
     case 'due': return e.error ? ['Will try again within a day', 'warn'] : ['Deletes today', 'note'];
