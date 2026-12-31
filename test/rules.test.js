@@ -38,10 +38,12 @@ test('kept, liked, unlinked, undated and downloading titles stay', () => {
   assert.equal(state('movie:1', media(0, { mediaAddedAt: null }), make()), 'undated');
   assert.equal(state('movie:1', media(999, { downloadStatus: [{}] }), make()), 'busy');
 });
-test('a title can have its own limit, and a new season restarts a show', () => {
+test('a title can have its own limit, and new episodes restart a show', () => {
+  const added = (d) => ({ added: { 'tv:1': { at: now - d * DAY } } });
   assert.equal(state('movie:1', media(91), make({}, { days: { 'movie:1': 365 } })), 'scheduled');
-  assert.equal(state('tv:1', media(400), make()), 'due');
-  assert.equal(state('tv:1', media(400, { lastSeasonChange: ago(5) }), make()), 'scheduled');
+  assert.equal(state('tv:1', media(400, { lastSeasonChange: ago(0) }), make({}, added(400))), 'due');
+  assert.equal(state('tv:1', media(400), make({}, added(5))), 'scheduled');
+  assert.equal(state('tv:1', media(400), make()), 'undated');
 });
 
 const fakeSeerr = (lib, calls, fail) => ({
@@ -175,4 +177,13 @@ test('turning it off stops later episodes and leaves the ones already out', asyn
 test('the Netflix file gives the newest week for one country, each show once', async () => {
   const rows = ['h', 'X\tAR\tw2\tTV\t1\tA\t', 'X\tUS\tw2\tFilms\t1\tF\t', 'X\tUS\tw2\tTV\t1\tB\t', 'X\tUS\tw2\tTV\t2\tB\t', 'X\tUS\tw1\tTV\t1\tOld\t'];
   assert.deepEqual(await parseNetflix(rows, 'US'), { week: 'w2', movie: [{ rank: 1, title: 'F' }], tv: [{ rank: 1, title: 'B' }] });
+});
+test('shows stay while their dates cannot be checked, movies still go', async () => {
+  const calls = [];
+  const data = make({}, { added: { 'tv:2': { at: now - 400 * DAY } } });
+  const lib = [['movie:1', media(400, { id: 1 })], ['tv:2', media(400, { id: 2 })]];
+  await new Cleaner({ data, save() {} }, fakeSeerr(lib, calls), { refresh: async () => { throw new Error('down'); } }).run(now);
+  assert.deepEqual(calls, ['DELETE /media/1/file']);
+  await new Cleaner({ data, save() {} }, fakeSeerr(lib.slice(1), calls), { refresh: async () => {} }).run(now);
+  assert.deepEqual(calls, ['DELETE /media/1/file', 'DELETE /media/2/file']);
 });

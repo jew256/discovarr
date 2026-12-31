@@ -9,6 +9,7 @@ import { Seerr, SeerrError, normalize } from './lib/seerr.js';
 import { Cleaner, isStored, planFor } from './lib/cleanup.js';
 import { recommend } from './lib/recommend.js';
 import { Jellyfin } from './lib/jellyfin.js';
+import { FileDates } from './lib/added.js';
 import { Copies, choices, tracks } from './lib/copies.js';
 import { Remover } from './lib/remove.js';
 import { Letterboxd, userName } from './lib/letterboxd.js';
@@ -30,11 +31,12 @@ const imageBase = env.IMAGE_BASE || 'https://image.tmdb.org/t/p';
 const store = new Store(dir);
 const seerr = new Seerr({ url: env.SEERR_URL, apiKey: env.SEERR_API_KEY, dir });
 const top10 = new Top10(seerr, dir, { netflixUrl: env.NETFLIX_URL, listBase: env.LIST_BASE });
-const cleaner = new Cleaner(store, seerr);
 const sonarr = new Sonarr(seerr, { url: env.SONARR_URL, apiKey: env.SONARR_API_KEY, seerrUrl: env.SEERR_URL });
 const radarr = new Arr(seerr, 'Radarr', { url: env.RADARR_URL, apiKey: env.RADARR_API_KEY, seerrUrl: env.SEERR_URL });
 const progress = new Progress(seerr, { movie: radarr, tv: sonarr });
 const jellyfin = new Jellyfin(seerr, store, { url: env.JELLYFIN_URL, publicUrl: env.JELLYFIN_PUBLIC_URL, seerrUrl: env.SEERR_URL });
+const dates = new FileDates(store, seerr, sonarr);
+const cleaner = new Cleaner(store, seerr, dates);
 const remover = new Remover({ store, seerr, radarr, sonarr, jellyfin });
 const watcher = new EpisodeWatcher(store, seerr, sonarr);
 const picker = new EpisodePicker(store, seerr, sonarr, jellyfin);
@@ -552,6 +554,8 @@ const routes = {
   },
 
   'GET /api/library': async ({ q, user }) => {
+    // The first time takes longest. The page doesn't wait for all of it.
+    await Promise.race([dates.refresh().catch((e) => console.error(e.message)), new Promise((r) => setTimeout(r, 3000))]);
     const lib = await seerr.library();
     const stored = [...lib].filter(([, m]) => isStored(m));
     const limit = 60;
@@ -643,6 +647,7 @@ const routes = {
 
   // What a set of rules would do, before anything is saved.
   'POST /api/cleanup/preview': async ({ body }) => {
+    await dates.refresh().catch(() => {});
     const cleanup = { ...readCleanup(body), enabled: true, armedAt: Date.now() };
     const trial = { ...data, settings: { ...data.settings, cleanup } };
     const lib = await seerr.library({ fresh: true });
@@ -858,6 +863,7 @@ async function background() {
     }
     // Learns what people have watched, before the new episode check uses it.
     await Promise.all(Object.values(data.users).filter((u) => u.token).map((u) => jellyfin.view(u)));
+    await dates.refresh().catch((e) => console.error(e.message));
     await cleaner.run();
     if (Date.now() - data.seasonCheckedAt > 6 * 3600000 || !Object.keys(data.following).length || env.CHECK_MINUTES) await watcher.run();
     const lib = await seerr.library();

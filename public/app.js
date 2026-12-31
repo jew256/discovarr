@@ -748,7 +748,7 @@ function planText(e) {
     case 'kept': return ['Never deletes', 'note'];
     case 'liked': return ['Not deleting due to high rating', 'good'];
     case 'unmanaged': return [`Not deleting, not linked to ${e.type === 'movie' ? 'Radarr' : 'Sonarr'}`, 'note'];
-    case 'undated': return ['Seerr has no added date, so it stays', 'note'];
+    case 'undated': return ['Date added not known, so it stays', 'note'];
     case 'busy': return ['Downloading, so it stays for now', 'note'];
     case 'due': return e.error ? ['Will try again within a day', 'warn'] : ['Deletes today', 'note'];
     case 'scheduled': return [left ? `Deletes in ${plural(left, 'day')}` : 'Deletes today', 'note'];

@@ -50,9 +50,11 @@ Open Settings on the page. The "New episodes" part says whether Sonarr can be re
 - It is off until you turn it on in Settings. Turning it on lists what is past the limit first.
 - After you turn it on or change a limit, nothing goes before the notice period (7 days) is over. At most 10 titles go per day. You can change both.
 - "Change expiry" on the Library page or in a title's details gives a title its own limit, or keeps it with "Never delete". Titles that anyone gave 4 or 5 stars are kept unless you change that.
-- Deleting goes through Seerr, which removes the title and its files from Radarr or Sonarr. A show goes as a whole, not by season or episode. A new season restarts the show's clock.
+- Deleting goes through Seerr, which removes the title and its files from Radarr or Sonarr. A show goes as a whole, not by season or episode.
+- A show's added date is the day its newest episode file arrived, according to Sonarr, so new episodes restart its clock. A better version of an episode you already had doesn't. A show whose files Sonarr doesn't know is never deleted automatically. For movies the date comes from Seerr.
 - Auto-delete skips titles that Seerr hasn't linked to Radarr or Sonarr.
 - "Delete" on the Library page or in a title's details removes it from disk right away, after a confirmation. For titles that Seerr hasn't linked, it looks in Radarr or Sonarr itself, and then in Jellyfin. Deleting through Jellyfin only works if Jellyfin lets your account delete media.
+- Torrents are not touched. To clear those up as well, set a seeding limit in your download client that stops them, and turn on "Remove Completed" for it in Radarr and Sonarr.
 - If Seerr downloads titles from a watchlist automatically, take a deleted title off that watchlist, or Seerr will download it again.
 
 ## Single episodes
