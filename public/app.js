@@ -68,12 +68,21 @@ let toastTimer;
 function toast(text) {
   if (!text) return;
   const t = $('#toast');
-  // An open dialog covers the page, so the message has to sit inside it.
-  (openStack.at(-1) || document.body).append(t);
   t.textContent = text;
   t.classList.add('on');
+  placeToast();
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('on'), 5000);
+  toastTimer = setTimeout(() => {
+    t.classList.remove('on');
+    if (t.matches(':popover-open')) t.hidePopover();
+  }, 5000);
+}
+// An open dialog makes the rest of the page inactive, so the message sits inside it. As a popover it
+// is still drawn on top of everything, at the bottom of the screen, and not cut off by the dialog.
+function placeToast() {
+  const t = $('#toast');
+  (openStack.at(-1) || document.body).append(t);
+  if (t.classList.contains('on')) t.showPopover?.();
 }
 const attempt = async (button, work) => {
   button.disabled = true;
@@ -440,7 +449,7 @@ for (const d of modals) {
   d.addEventListener('click', (e) => e.target === d && d.close());
   d.addEventListener('close', () => {
     openStack.splice(openStack.indexOf(d), 1);
-    (openStack.at(-1) || document.body).append($('#toast'));
+    placeToast();
     if (depth() > openStack.length) history.back();
   });
 }

@@ -53,7 +53,7 @@ Open Settings on the page. The "New episodes" part says whether Sonarr can be re
 - Deleting goes through Seerr, which removes the title and its files from Radarr or Sonarr. A show goes as a whole, not by season or episode.
 - A show's added date is the day its newest episode file arrived, according to Sonarr, so new episodes restart its clock. A better version of an episode you already had doesn't. A show whose files Sonarr doesn't know is never deleted automatically. For movies the date comes from Seerr.
 - Auto-delete skips titles that Seerr hasn't linked to Radarr or Sonarr.
-- "Delete" on the Library page or in a title's details removes it from disk right away, after a confirmation. For titles that Seerr hasn't linked, it looks in Radarr or Sonarr itself, and then in Jellyfin. Deleting through Jellyfin only works if Jellyfin lets your account delete media.
+- "Delete" on the Library page or in a title's details removes it from disk right away, after a confirmation. For titles that Seerr hasn't linked, it looks in Radarr or Sonarr itself, and then in Jellyfin. Deleting through Jellyfin only works if Jellyfin lets your account delete media. If the files are gone everywhere already, it only takes the title off Seerr's list.
 - Torrents are not touched. To clear those up as well, set a seeding limit in your download client that stops them, and turn on "Remove Completed" for it in Radarr and Sonarr.
 - If Seerr downloads titles from a watchlist automatically, take a deleted title off that watchlist, or Seerr will download it again.
 

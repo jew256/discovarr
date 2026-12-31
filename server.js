@@ -36,7 +36,7 @@ const radarr = new Arr(seerr, 'Radarr', { url: env.RADARR_URL, apiKey: env.RADAR
 const progress = new Progress(seerr, { movie: radarr, tv: sonarr });
 const jellyfin = new Jellyfin(seerr, store, { url: env.JELLYFIN_URL, publicUrl: env.JELLYFIN_PUBLIC_URL, seerrUrl: env.SEERR_URL });
 const dates = new FileDates(store, seerr, sonarr);
-const cleaner = new Cleaner(store, seerr, dates);
+const cleaner = new Cleaner(store, seerr, dates, (key) => remover.settle(key));
 const remover = new Remover({ store, seerr, radarr, sonarr, jellyfin });
 const watcher = new EpisodeWatcher(store, seerr, sonarr);
 const picker = new EpisodePicker(store, seerr, sonarr, jellyfin);
@@ -865,6 +865,7 @@ async function background() {
     await Promise.all(Object.values(data.users).filter((u) => u.token).map((u) => jellyfin.view(u)));
     await dates.refresh().catch((e) => console.error(e.message));
     await cleaner.run();
+    await remover.sweep().catch((e) => console.error(`Deleted titles may still be listed. ${e.message}`));
     if (Date.now() - data.seasonCheckedAt > 6 * 3600000 || !Object.keys(data.following).length || env.CHECK_MINUTES) await watcher.run();
     const lib = await seerr.library();
     const unknown = [...lib].filter(([k, m]) => isStored(m) && !seerr.meta[k]).map(([k]) => {

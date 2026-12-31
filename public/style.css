@@ -217,9 +217,8 @@ textarea { font: inherit; color: inherit; width: 100%; padding: 10px 12px; backg
 .login input { font-size: 1rem; color: var(--text); }
 .login { max-width: 340px; margin: 18vh auto 0; display: grid; gap: 16px; }
 .login form { display: grid; gap: 12px; }
-#toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: min(560px, calc(100vw - 32px)); padding: 12px 18px; border-radius: 10px; background: var(--text); color: #12171c; opacity: 0; pointer-events: none; transition: opacity .15s; }
+#toast { position: fixed; inset: auto auto 24px 50%; width: max-content; margin: 0; border: 0; transform: translateX(-50%); max-width: min(560px, calc(100vw - 32px)); padding: 12px 18px; border-radius: 10px; background: var(--text); color: #12171c; opacity: 0; pointer-events: none; transition: opacity .15s; }
 #toast.on { opacity: 1; }
-dialog #toast { position: sticky; }
 
 body:has(dialog[open]) { overflow: hidden; }
 .all { display: none; }
@@ -242,8 +241,9 @@ body:has(dialog[open]) { overflow: hidden; }
   #menu[aria-expanded=true] + nav { display: grid; }
   nav a { padding: 12px; font-size: 1.05rem; }
   main { padding: 16px 12px calc(24px + env(safe-area-inset-bottom)); }
-  #toast { bottom: calc(16px + env(safe-area-inset-bottom)); width: max-content; }
-  dialog #toast { bottom: 16px; }
+  #toast { bottom: calc(16px + env(safe-area-inset-bottom)); }
+  /* Popups open from the bottom here, and their buttons have to stay visible. */
+  dialog #toast { inset: calc(16px + env(safe-area-inset-top)) auto auto 50%; }
 
   .panel .field { grid-template-columns: 1fr; }
 
