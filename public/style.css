@@ -55,6 +55,9 @@ button.danger { background: var(--bad); border-color: var(--bad); color: #2b0500
 
 .row { margin-bottom: 36px; }
 .row-head { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: baseline; margin-bottom: 12px; }
+.arrows { display: flex; gap: 8px; margin-left: auto; align-self: center; }
+.arrows button { display: grid; place-items: center; width: 40px; padding: 0; }
+.arrows svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .note { color: var(--soft); font-size: .875rem; }
 .strip { display: flex; gap: var(--gap); overflow-x: auto; padding: 4px 4px 12px; margin: 0 -4px; scroll-snap-type: x proximity; scroll-padding: 4px; min-height: 120px; }
 .strip > * { flex: 0 0 var(--card); scroll-snap-align: start; }
@@ -100,12 +103,6 @@ h3 .stars { margin-left: 8px; font-weight: 400; }
 .review-text { white-space: pre-line; overflow-wrap: anywhere; max-width: 65ch; }
 
 .strip.ranked > .card { flex-basis: calc(var(--card) + 44px); display: grid; grid-template-columns: 44px minmax(0, 1fr); }
-/* A whole chart is in view on a wide screen, five titles to a row. */
-@media (min-width: 641px) {
-  .strip.ten { display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(var(--card) + 44px), 1fr)); gap: 24px var(--gap); overflow: visible; }
-  .strip.ten > .note { grid-column: 1 / -1; }
-}
-@media (min-width: 1120px) { .strip.ten { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
 .rank { font-size: 2.6rem; font-weight: 800; line-height: 1; letter-spacing: -.05em; align-self: start; padding-top: 4px; color: var(--accent); font-variant-numeric: tabular-nums; }
 .rank.wide { font-size: 2.1rem; }
 
@@ -257,6 +254,7 @@ body:has(dialog[open]) { overflow: hidden; }
   .strip > .note { grid-column: 1 / -1; }
   .strip.folded > :nth-child(n + 5) { display: none; }
   .ghost { padding-bottom: 104px; }
+  .arrows { display: none; }
   .all { display: block; width: 100%; margin-top: 16px; }
   .strip.ranked > .card { position: relative; grid-template-columns: minmax(0, 1fr); }
   .strip.ranked .badge { left: 44px; max-width: calc(100% - 94px); }

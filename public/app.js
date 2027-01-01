@@ -351,10 +351,40 @@ function fold(strip) {
   return all;
 }
 
+// Buttons that slide a row sideways. They are only there when something is out of view.
+function arrows(strip, title) {
+  const arrow = (way, path) => {
+    const b = h('button', { type: 'button', 'aria-label': `${way < 0 ? 'Back' : 'More'} in ${title}`, onclick: () => strip.scrollBy({
+      left: way * strip.clientWidth * 0.85,
+      behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    }) });
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.append(document.createElementNS(svg.namespaceURI, 'path'));
+    svg.firstChild.setAttribute('d', path);
+    b.append(svg);
+    return b;
+  };
+  const back = arrow(-1, 'M15 5l-7 7 7 7');
+  const on = arrow(1, 'M9 5l7 7-7 7');
+  const el = h('div', { className: 'arrows', hidden: true }, back, on);
+  el.update = () => {
+    const rest = strip.scrollWidth - strip.clientWidth;
+    el.hidden = rest < 8;
+    back.disabled = strip.scrollLeft < 8;
+    on.disabled = strip.scrollLeft > rest - 8;
+  };
+  strip.addEventListener('scroll', el.update, { passive: true });
+  new ResizeObserver(el.update).observe(strip);
+  return el;
+}
+
 function row(id, title, { ranked = false, empty } = {}) {
-  const strip = h('div', { className: `strip${ranked ? ' ranked ten' : ''}`, tabIndex: 0, role: 'group', 'aria-label': title }, ghosts());
+  const strip = h('div', { className: `strip${ranked ? ' ranked' : ''}`, tabIndex: 0, role: 'group', 'aria-label': title }, ghosts());
   strip.classList.add('folded');
-  const el = h('section', { className: 'row' }, h('div', { className: 'row-head' }, h('h2', {}, title)), strip);
+  const slide = arrows(strip, title);
+  const el = h('section', { className: 'row' }, h('div', { className: 'row-head' }, h('h2', {}, title), slide), strip);
   let drawn = '';
   const draw = (r) => {
     const print = JSON.stringify(r);
@@ -368,6 +398,7 @@ function row(id, title, { ranked = false, empty } = {}) {
     el.querySelector('.all')?.remove();
     const all = !open && fold(strip);
     if (all) el.append(all);
+    slide.update();
   };
   if (rowCache.has(id)) draw(rowCache.get(id));
   const load = async () => {
@@ -1427,7 +1458,7 @@ async function openAlbum(item) {
     a.overview ? h('p', {}, a.overview) : ''))));
 }
 
-async function musicArtist(id) {
+async function musicArtist(id, again = 0) {
   const put = screen();
   const a = await api(`music/artist?${query({ id })}`);
   const all = h('button', { className: 'main', onclick: () => attempt(all, async () => {
@@ -1447,13 +1478,16 @@ async function musicArtist(id) {
         a.jellyfinId && h('a', { href: jellyfinLink(a.jellyfinId), target: '_blank', rel: 'noopener' }, 'Open in Jellyfin')),
       a.overview ? h('p', { className: 'about' }, a.overview) : '')),
     ...[
-      a.complete ? null : h('p', { className: 'warn' }, a.albums.length ? "Some albums may be missing, because MusicBrainz can't be reached." : "Albums can't be listed right now, because MusicBrainz can't be reached."),
+      a.problem ? failure({ message: `${a.problem}. ${a.albums.length ? 'Some albums may be missing.' : "The albums can't be listed right now."}` }, route) : null,
       musicGrid('Albums', of((x) => x.type === 'Album' && studio(x)), false),
       musicGrid('EPs', of((x) => x.type === 'EP' && studio(x)), false),
       musicGrid('Singles', of((x) => x.type === 'Single' && studio(x)), false),
       musicGrid('Live, compilations and more', of((x) => !studio(x) || !['Album', 'EP', 'Single'].includes(x.type)), false),
-      a.complete && !a.albums.length ? h('p', { className: 'note' }, 'No albums.') : null,
+      !a.problem && !a.albums.length ? h('p', { className: 'note' }, 'No albums.') : null,
     ].filter(Boolean));
+  // The server goes on asking, so the rest often comes in a little later.
+  const mine = turn;
+  if (a.problem && again < 6) setTimeout(() => mine === turn && !openStack.length && musicArtist(id, again + 1).catch(() => {}), 3000);
 }
 
 async function music(part, value) {

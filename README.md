@@ -79,7 +79,7 @@ Open Settings on the page. The "New episodes" part says whether Sonarr can be re
 - New artists get the quality profile, metadata profile and tags that the root folder has in Lidarr. If Lidarr has several root folders, the first one it can use is taken. After "Download all albums", Lidarr also gets later albums if the root folder is set up that way.
 - "Searching" means that Lidarr wants the album but has no file or download for it yet. It keeps looking by itself.
 - Only people who can download both movies and shows without approval in Seerr can download music.
-- The list of an artist's albums comes from MusicBrainz, and most album covers from its Cover Art Archive. This page's server asks for them, not your browser.
+- The list of an artist's albums comes from MusicBrainz, and most album covers from its Cover Art Archive. This page's server asks for them, not your browser. MusicBrainz turns requests away when it is busy. They are tried again, and meanwhile the page shows the albums that Lidarr's search finds.
 - Music isn't part of For You, reviews, My list or auto-delete.
 
 ## Download to this device

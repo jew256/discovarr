@@ -1,4 +1,5 @@
 import http from 'node:http';
+import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -27,6 +28,9 @@ if (missing.length) {
 }
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+// Node gives up on an address after a quarter of a second, which is too short for servers far away.
+net.setDefaultAutoSelectFamilyAttemptTimeout(3000);
+
 const dir = env.DATA_DIR || path.join(here, 'data');
 const imageBase = env.IMAGE_BASE || 'https://image.tmdb.org/t/p';
 const store = new Store(dir);

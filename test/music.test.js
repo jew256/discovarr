@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { Music, albumStatus, isMusicId } from '../lib/music.js';
 
 const ARTIST = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -76,4 +77,35 @@ test('album states, ids and pictures', () => {
   const { music } = setup();
   assert.equal(music.cover('artist', ARTIST), null);
   assert.match(music.cover('album', ALBUM), /^https:\/\/coverartarchive\.org\/release-group\/bbbb/);
+});
+
+test('an artist page survives a busy, a refusing and a silent MusicBrainz', async (t) => {
+  const group = (id) => ({ id, title: id === ALBUM ? 'Moon' : 'Sun', 'primary-type': 'Album', 'secondary-types': [], 'first-release-date': '1998' });
+  const pages = async (answers, name = []) => {
+    let asked = 0;
+    const server = http.createServer((req, res) => {
+      const a = answers[Math.min(asked++, answers.length - 1)];
+      if (a === 'silent') return;
+      res.writeHead(typeof a === 'number' ? a : 200).end(JSON.stringify(a));
+    }).listen(0);
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    await new Promise((r) => server.once('listening', r));
+    const call = async (route) => {
+      if (route.startsWith('/artist/lookup')) return [{ id: 0, foreignArtistId: ARTIST, artistName: 'Air' }];
+      return route.startsWith('/album/lookup') ? name : [];
+    };
+    const music = new Music({ lidarr: { call }, jellyfin: { call: async () => ({ Items: [] }) }, progress: { get: async () => ({ items: {} }) }, catalogUrl: `http://127.0.0.1:${server.address().port}` });
+    music.askPause = 1;
+    music.patience = 300;
+    const a = await music.artist({ id: 'u' }, ARTIST);
+    return [a.albums.map((x) => x.title).sort(), a.problem, asked];
+  };
+  const all = { 'release-group-count': 2, 'release-groups': [group(ALBUM), group(OTHER)] };
+  const byName = [{ id: 0, title: 'Moon', foreignAlbumId: ALBUM, artist: { foreignArtistId: ARTIST } }, { id: 0, title: 'Wrong', foreignAlbumId: OTHER, artist: { foreignArtistId: OTHER } }];
+  assert.deepEqual(await pages([503, 503, all]), [['Moon', 'Sun'], null, 3]);
+  assert.deepEqual(await pages([503], byName), [['Moon'], 'MusicBrainz is busy', 7]);
+  assert.deepEqual(await pages([400], byName), [['Moon'], 'MusicBrainz refused the question (HTTP 400)', 1]);
+  assert.deepEqual((await pages(['silent'], byName)).slice(0, 2), [['Moon'], 'MusicBrainz is slow to answer']);
+  // What came before the failure is kept.
+  assert.deepEqual(await pages([{ 'release-group-count': 150, 'release-groups': [group(OTHER)] }, 400], byName), [['Moon', 'Sun'], 'MusicBrainz refused the question (HTTP 400)', 2]);
 });
