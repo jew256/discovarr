@@ -72,6 +72,16 @@ Open Settings on the page. The "New episodes" part says whether Sonarr can be re
 - Sonarr picks the release, so the quality rule is a Sonarr quality profile. If a show uses a profile that allows less than 1080p, it is moved to one that doesn't when an episode is about to air. Sonarr may then also upgrade older episodes of that show that it still monitors.
 - An episode without a file a day after it aired is searched for once more.
 
+## Music
+
+- Set `LIDARR_URL` and `LIDARR_API_KEY` to get a Music tab. The key is in Lidarr under Settings, General. Music goes straight to Lidarr, because Seerr only knows movies and shows.
+- Lidarr downloads whole albums, not single songs. "Download" on an album adds only that album. "Download all albums" on an artist follows the metadata profile of your Lidarr root folder, which often leaves out singles, EPs and live albums. Those can still be downloaded one by one.
+- New artists get the quality profile, metadata profile and tags that the root folder has in Lidarr. If Lidarr has several root folders, the first one it can use is taken. After "Download all albums", Lidarr also gets later albums if the root folder is set up that way.
+- "Searching" means that Lidarr wants the album but has no file or download for it yet. It keeps looking by itself.
+- Only people who can download both movies and shows without approval in Seerr can download music.
+- The list of an artist's albums comes from MusicBrainz, and most album covers from its Cover Art Archive. This page's server asks for them, not your browser.
+- Music isn't part of For You, reviews, My list or auto-delete.
+
 ## Download to this device
 
 - "Download to this device" in the details of something in your Jellyfin library makes a smaller copy for a phone or laptop. The original stays as it is. You pick 4K, 1080p or 720p, one audio track and optionally one subtitle track. Only sizes that are smaller than the original show up.

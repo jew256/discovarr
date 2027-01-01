@@ -71,6 +71,12 @@ button.danger { background: var(--bad); border-color: var(--bad); color: #2b0500
 .poster { position: relative; display: block; width: 100%; aspect-ratio: 2/3; min-height: 0; padding: 0; border: 0; border-radius: 10px; overflow: hidden; background: var(--raised); }
 .poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .poster .blank { display: grid; place-items: center; height: 100%; padding: 12px; color: var(--soft); text-align: center; overflow-wrap: anywhere; }
+.poster.square { aspect-ratio: 1; }
+.poster.round { border-radius: 50%; }
+.artist { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 24px; margin-bottom: 36px; }
+.artist > div:last-child { display: grid; gap: 12px; align-content: start; }
+.artist .about { max-width: 80ch; max-height: 9.6em; overflow-y: auto; }
+.find input { width: min(340px, 100%); }
 @media (hover: hover) { button.poster:hover { box-shadow: 0 0 0 2px var(--accent); } }
 .thumb { position: relative; margin: 0; align-self: start; width: 100%; }
 .heart { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 36px; height: 36px; min-height: 0; padding: 0; border: 0; border-radius: 50%; background: rgb(10 14 17 / .8); }
@@ -268,7 +274,9 @@ body:has(dialog[open]) { overflow: hidden; }
   .head .tools { width: 100%; }
   .head .tools input { flex: 1; min-width: 0; }
   .sheet { padding: 16px 16px calc(24px + env(safe-area-inset-bottom)); }
-  .sheet-top { grid-template-columns: 100px minmax(0, 1fr); gap: 16px; }
+  .sheet-top, .artist { grid-template-columns: 100px minmax(0, 1fr); gap: 16px; }
+  .artist .about { max-height: 6.4em; }
+  .find, .find input { width: 100%; }
   .seasons { grid-template-columns: minmax(0, 1fr); }
   .item { grid-template-columns: 48px minmax(0, 1fr); padding: 12px; }
   .item.placed { grid-template-columns: 34px 48px minmax(0, 1fr); gap: 12px; }

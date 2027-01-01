@@ -1356,11 +1356,138 @@ function showLogin() {
   name.focus();
 }
 
-const pages = { discover, foryou: forYou, mylist: myList, library, reviews, rank, settings };
+// ---------- music ----------
+const MUSIC = { available: 'In library', partial: 'Partly in library', downloading: 'Downloading', wanted: 'Searching' };
+const go = (...path) => (location.hash = `#/${path.map(encodeURIComponent).join('/')}`);
+
+function cover(item, onclick) {
+  const blank = h('div', { className: 'blank' }, item.title);
+  // Not everything has a picture, and that only shows once it is asked for.
+  const inner = item.picture ? h('img', { src: `/api/music/cover?${query({ type: item.kind, id: item.id })}`, alt: '', loading: 'lazy', onerror: (e) => e.target.replaceWith(blank) }) : blank;
+  const props = { className: `poster square${item.kind === 'artist' ? ' round' : ''}` };
+  if (!onclick) return h('div', props, inner);
+  return h('button', { ...props, type: 'button', 'aria-label': `Details for ${item.title}`, onclick }, inner,
+    item.status && h('span', { className: `badge ${item.status}` }, MUSIC[item.status]));
+}
+
+function musicCard(item, by = true) {
+  const artist = item.kind === 'artist';
+  const note = artist ? item.about || item.genres.join(', ') : [by && item.artist, item.year].filter(Boolean).join(', ');
+  return h('article', { className: 'card' }, h('div', {},
+    cover(item, () => (artist ? go('music', 'artist', item.id) : openAlbum(item))),
+    artist ? '' : progressSlot(`album:${item.id}`),
+    h('p', { className: 'name' }, item.title),
+    note ? h('p', { className: 'note' }, note) : ''));
+}
+const musicGrid = (title, items, by) => items.length > 0 && h('section', { className: 'row' }, h('div', { className: 'row-head' }, h('h2', {}, title)), h('div', { className: 'grid' }, items.map((i) => musicCard(i, by))));
+
+function albumButton(a) {
+  const b = h('button', { className: 'main', onclick: () => attempt(b, async () => {
+    await api('music/album', { id: a.id });
+    a.status = 'searching';
+    toast(`Looking for ${a.title}`);
+    poll();
+  }).then(paint) });
+  const paint = () => {
+    b.textContent = { available: 'In library', partial: 'Download the rest', downloading: 'Downloading', wanted: 'Search again', searching: 'Searching' }[a.status] || 'Download';
+    b.disabled = ['available', 'downloading', 'searching'].includes(a.status);
+  };
+  paint();
+  return b;
+}
+
+async function openAlbum(item) {
+  const mine = ++opening;
+  const close = h('button', { className: 'close', onclick: () => sheet.close() }, 'Close');
+  sheet.replaceChildren(close, h('div', { className: 'sheet' }, h('h1', {}, item.title), h('p', { className: 'note' }, 'Loading')));
+  openModal(sheet);
+  sheet.scrollTop = 0;
+  let a;
+  try {
+    a = await api(`music/album?${query({ id: item.id })}`);
+  } catch (e) {
+    if (mine === opening) sheet.lastChild.replaceChildren(h('h1', {}, item.title), failure(e, () => openAlbum(item)));
+    return;
+  }
+  if (mine !== opening) return;
+  const facts = [a.year, [...a.special, a.type].filter(Boolean).join(' '), a.tracks && plural(a.tracks, 'track'), a.minutes && `${a.minutes} min`, a.genres.slice(0, 3).join(', ')].filter(Boolean).join(' · ');
+  sheet.replaceChildren(close, h('div', { className: 'sheet' }, h('div', { className: 'sheet-top' }, cover(a), h('div', {},
+    h('h1', {}, a.title),
+    a.artistId ? h('p', {}, h('a', { href: `#/music/artist/${a.artistId}`, onclick: (e) => {
+      // Going to another page closes this by itself.
+      if (location.hash !== e.target.hash) return;
+      e.preventDefault();
+      sheet.close();
+    } }, a.artist)) : '',
+    h('p', { className: 'note' }, facts),
+    a.jellyfinId ? h('p', { className: 'good' }, a.status === 'partial' ? 'Partly available in Jellyfin' : 'Available in Jellyfin') : '',
+    h('div', { className: 'line' }, a.may ? albumButton(a) : '',
+      a.jellyfinId && h('a', { href: jellyfinLink(a.jellyfinId), target: '_blank', rel: 'noopener' }, 'Open in Jellyfin')),
+    progressSlot(`album:${a.id}`, true),
+    a.overview ? h('p', {}, a.overview) : ''))));
+}
+
+async function musicArtist(id) {
+  const put = screen();
+  const a = await api(`music/artist?${query({ id })}`);
+  const all = h('button', { className: 'main', onclick: () => attempt(all, async () => {
+    await api('music/artist', { id });
+    toast(`Looking for all albums by ${a.title}`);
+    poll();
+    all.textContent = 'Searching';
+    return true;
+  }).then((done) => (all.disabled = !!done)) }, 'Download all albums');
+  const of = (test) => a.albums.filter(test);
+  const studio = (x) => !x.special.length;
+  put(
+    h('div', { className: 'artist' }, cover(a), h('div', {},
+      h('h1', {}, a.title),
+      a.about || a.genres.length ? h('p', { className: 'note' }, a.about || a.genres.join(', ')) : '',
+      h('div', { className: 'line' }, a.may ? all : '',
+        a.jellyfinId && h('a', { href: jellyfinLink(a.jellyfinId), target: '_blank', rel: 'noopener' }, 'Open in Jellyfin')),
+      a.overview ? h('p', { className: 'about' }, a.overview) : '')),
+    ...[
+      a.complete ? null : h('p', { className: 'warn' }, a.albums.length ? "Some albums may be missing, because MusicBrainz can't be reached." : "Albums can't be listed right now, because MusicBrainz can't be reached."),
+      musicGrid('Albums', of((x) => x.type === 'Album' && studio(x)), false),
+      musicGrid('EPs', of((x) => x.type === 'EP' && studio(x)), false),
+      musicGrid('Singles', of((x) => x.type === 'Single' && studio(x)), false),
+      musicGrid('Live, compilations and more', of((x) => !studio(x) || !['Album', 'EP', 'Single'].includes(x.type)), false),
+      a.complete && !a.albums.length ? h('p', { className: 'note' }, 'No albums.') : null,
+    ].filter(Boolean));
+}
+
+async function music(part, value) {
+  if (part === 'artist') return musicArtist(value);
+  const put = screen();
+  const q = part === 'search' ? value || '' : '';
+  const box = h('form', { className: 'find', role: 'search', onsubmit: (e) => {
+    e.preventDefault();
+    const text = box.elements.q.value.trim();
+    if (text) go('music', 'search', text);
+    else go('music');
+  } }, h('input', { type: 'search', name: 'q', value: q, placeholder: 'Search artists and albums', 'aria-label': 'Search artists and albums', autocomplete: 'off' }));
+  const head = h('div', { className: 'head' }, h('h1', {}, 'Music'), h('div', { className: 'tools' }, box));
+  if (q) {
+    let r;
+    try {
+      r = await api(`music/search?${query({ q })}`);
+    } catch (e) {
+      // The search box stays, so another search is possible.
+      return put(head, failure(e, route));
+    }
+    const found = [musicGrid('Artists', r.artists), musicGrid('Albums', r.albums)].filter(Boolean);
+    return put(head, ...(found.length ? found : [h('p', { className: 'note' }, 'No artists or albums match. Check the spelling or try fewer words.')]));
+  }
+  const r = await api('music');
+  const rows = [musicGrid('Downloading', r.downloading), musicGrid('In your library', r.artists)].filter(Boolean);
+  put(head, ...(rows.length ? rows : [h('p', { className: 'note' }, 'No music in your library yet.')]));
+}
+
+const pages = { discover, music, foryou: forYou, mylist: myList, library, reviews, rank, settings };
 async function route() {
   if (!config) return;
   closeModals();
-  const [, name, rest] = location.hash.split('/');
+  const [, name, rest, more] = location.hash.split('/');
   if (name === 'downloads') return location.replace('#/library'); // it had a page of its own before
   document.querySelectorAll('header a').forEach((a) => (a.hash === `#/${name === 'rank' ? 'reviews' : name || 'discover'}` ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
   if (name !== 'search') $('#search input').value = '';
@@ -1371,7 +1498,7 @@ async function route() {
   }, 700);
   try {
     if (name === 'search') await search(decodeURIComponent(rest || ''));
-    else await (pages[name] || discover)();
+    else await (pages[name] || discover)(...(name === 'music' ? [rest, decodeURIComponent(more || '')] : []));
   } catch (e) {
     if (mine !== turn) return;
     clearTimeout(arriving);
@@ -1387,6 +1514,7 @@ async function start() {
   }
   $('#account').textContent = config.user.name;
   $('#top').hidden = false;
+  $('nav a[href="#/music"]').hidden = !config.music;
   route();
   poll();
 }

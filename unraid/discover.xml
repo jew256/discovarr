@@ -21,5 +21,7 @@
   <Config Name="Jellyfin public address" Target="JELLYFIN_PUBLIC_URL" Default="" Description="Optional. The address you open Jellyfin with, if it differs from the one above." Type="Variable" Display="always" Required="false" Mask="false"/>
   <Config Name="Sonarr address" Target="SONARR_URL" Default="" Description="Only if the page's Settings say it can't use Sonarr. For example http://host.docker.internal:8989" Type="Variable" Display="advanced" Required="false" Mask="false"/>
   <Config Name="Radarr address" Target="RADARR_URL" Default="" Description="Only if the Library page says it can't use Radarr. For example http://host.docker.internal:7878" Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Lidarr address" Target="LIDARR_URL" Default="" Description="Optional. Adds a Music tab. For example http://host.docker.internal:8686" Type="Variable" Display="always" Required="false" Mask="false"/>
+  <Config Name="Lidarr API key" Target="LIDARR_API_KEY" Default="" Description="In Lidarr: Settings, General." Type="Variable" Display="always" Required="false" Mask="true"/>
   <Config Name="Seerr user number" Target="SEERR_USER_ID" Default="" Description="Optional. Used for Jellyfin users who have no Seerr account. Without it, only admins and Seerr users can download." Type="Variable" Display="advanced" Required="false" Mask="false"/>
 </Container>

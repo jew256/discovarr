@@ -9,6 +9,7 @@ import { Seerr, SeerrError, normalize } from './lib/seerr.js';
 import { Cleaner, isStored, planFor } from './lib/cleanup.js';
 import { recommend } from './lib/recommend.js';
 import { Jellyfin } from './lib/jellyfin.js';
+import { Lidarr, Music, isMusicId } from './lib/music.js';
 import { FileDates } from './lib/added.js';
 import { Copies, choices, tracks } from './lib/copies.js';
 import { Remover } from './lib/remove.js';
@@ -33,10 +34,12 @@ const seerr = new Seerr({ url: env.SEERR_URL, apiKey: env.SEERR_API_KEY, dir });
 const top10 = new Top10(seerr, dir, { netflixUrl: env.NETFLIX_URL, listBase: env.LIST_BASE });
 const sonarr = new Sonarr(seerr, { url: env.SONARR_URL, apiKey: env.SONARR_API_KEY, seerrUrl: env.SEERR_URL });
 const radarr = new Arr(seerr, 'Radarr', { url: env.RADARR_URL, apiKey: env.RADARR_API_KEY, seerrUrl: env.SEERR_URL });
-const progress = new Progress(seerr, { movie: radarr, tv: sonarr });
+const lidarr = new Lidarr({ url: env.LIDARR_URL, apiKey: env.LIDARR_API_KEY });
+const progress = new Progress(seerr, { movie: radarr, tv: sonarr, album: lidarr });
 const jellyfin = new Jellyfin(seerr, store, { url: env.JELLYFIN_URL, publicUrl: env.JELLYFIN_PUBLIC_URL, seerrUrl: env.SEERR_URL });
 const dates = new FileDates(store, seerr, sonarr);
 const cleaner = new Cleaner(store, seerr, dates, (key) => remover.settle(key));
+const music = new Music({ lidarr, jellyfin, progress, catalogUrl: env.MUSICBRAINZ_URL, coverUrl: env.COVER_URL });
 const remover = new Remover({ store, seerr, radarr, sonarr, jellyfin });
 const watcher = new EpisodeWatcher(store, seerr, sonarr);
 const picker = new EpisodePicker(store, seerr, sonarr, jellyfin);
@@ -133,6 +136,28 @@ async function mayPickEpisodes(user) {
   if (id === null) return false;
   if (id === undefined) return true;
   return !!((await seerr.cached(`/user/${id}`, null, 5 * 60000)).permissions & MAY_SKIP_APPROVAL);
+}
+
+// Music doesn't pass through Seerr, so nobody could approve it there. It is for people whose movies
+// and shows are both approved automatically.
+async function mayGetMusic(user) {
+  const id = await seerrUser(user);
+  if (id === null) return false;
+  if (id === undefined) return true;
+  const { permissions } = await seerr.cached(`/user/${id}`, null, 5 * 60000);
+  return !!(permissions & (2 | 16 | 128)) || (permissions & (256 | 512)) === (256 | 512);
+}
+const fromMusic = (work) => work.catch((e) => {
+  throw e instanceof SeerrError ? e : new HttpError(502, e.message);
+});
+const musicId = (id) => {
+  if (!isMusicId(id)) throw bad('Unknown music');
+  return id;
+};
+async function getMusic(user, work) {
+  if (!(await mayGetMusic(user))) throw new HttpError(403, "Your Seerr account can't download without approval, so you can't download music here.");
+  await fromMusic(work());
+  return {};
 }
 
 // ---------- helpers ----------
@@ -253,6 +278,7 @@ const routes = {
     user: { name: user.name, admin: user.admin, letterboxd: linkView(user) },
     jellyfin: { url: (await jellyfin.server()).open, serverId: user.serverId },
     imageBase,
+    music: music.on,
     settings: data.settings,
     services: Object.entries(SERVICES).map(([id, s]) => ({ id, name: s.name })),
   }),
@@ -502,6 +528,19 @@ const routes = {
     return {};
   },
 
+  'GET /api/music': async () => {
+    const [artists, now] = await Promise.all([fromMusic(music.home()), progress.get()]);
+    return { artists, downloading: Object.keys(now.items).filter((k) => k.startsWith('album:')).map((k) => ({ kind: 'album', id: k.slice(6), key: k, title: now.items[k].title, artist: now.items[k].artist, picture: true, status: 'downloading' })) };
+  },
+  'GET /api/music/search': async ({ q }) => {
+    const term = (q.q || '').trim().slice(0, 200);
+    return term ? fromMusic(music.search(term)) : { artists: [], albums: [] };
+  },
+  'GET /api/music/artist': async ({ q, user }) => ({ ...(await fromMusic(music.artist(user, musicId(q.id)))), may: await mayGetMusic(user).catch(() => false) }),
+  'GET /api/music/album': async ({ q, user }) => ({ ...(await fromMusic(music.album(user, musicId(q.id)))), may: await mayGetMusic(user).catch(() => false) }),
+  'POST /api/music/artist': async ({ body, user }) => getMusic(user, () => music.getArtist(musicId(body.id))),
+  'POST /api/music/album': async ({ body, user }) => getMusic(user, () => music.getAlbum(musicId(body.id))),
+
   'GET /api/copies': async ({ user }) => ({ items: copies.mine(user) }),
 
   // What a copy can be made of: the episodes of a show, or the sizes and tracks of one file.
@@ -547,7 +586,7 @@ const routes = {
   // What is downloading right now, whoever asked for it.
   'GET /api/downloading': async () => {
     const now = await progress.get();
-    const refs = Object.keys(now.items).map((key) => ({ key, type: key.split(':')[0], id: Number(key.split(':')[1]) }));
+    const refs = Object.keys(now.items).filter((key) => !key.startsWith('album:')).map((key) => ({ key, type: key.split(':')[0], id: Number(key.split(':')[1]) }));
     await seerr.titles(refs);
     const items = refs.map((x) => seerr.meta[x.key] || { ...x, title: 'Unknown title', genres: [] });
     return { items: items.sort((a, b) => a.title.localeCompare(b.title)), progress: now.items, errors: now.errors };
@@ -777,6 +816,22 @@ function readCleanup(c) {
   };
 }
 
+// Pictures of music come from other sites. Passing them on keeps people's browsers from asking there.
+async function sendCover(res, q) {
+  const address = music.on && music.cover(q.get('type'), musicId(q.get('id')));
+  const missing = new HttpError(404, 'No picture');
+  if (!address) throw missing;
+  const got = await fetch(address, { signal: AbortSignal.timeout(20000) }).catch(() => null);
+  const type = got?.headers.get('content-type')?.split(';')[0];
+  if (!got?.ok || !['image/jpeg', 'image/png', 'image/webp'].includes(type)) {
+    got?.body?.cancel().catch(() => {});
+    throw missing;
+  }
+  const body = Buffer.from(await got.arrayBuffer().catch(() => { throw missing; }));
+  res.writeHead(200, { ...security, 'Content-Type': type, 'Content-Length': body.length, 'Cache-Control': 'private, max-age=2592000' });
+  res.end(body);
+}
+
 // ---------- http ----------
 const files = {
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -833,9 +888,10 @@ async function handle(req, res) {
       });
     }
     const file = url.pathname === '/api/copies/file' && ['GET', 'HEAD'].includes(req.method);
-    if (!file && !Object.hasOwn(routes, id)) throw new HttpError(404, 'Not found');
+    if (!file && id !== 'GET /api/music/cover' && !Object.hasOwn(routes, id)) throw new HttpError(404, 'Not found');
     const user = signedIn(req);
     if (!user) throw new HttpError(401, 'Sign in first');
+    if (id === 'GET /api/music/cover') return await sendCover(res, url.searchParams);
     if (file) return sendCopy(req, res, user, url.searchParams.get('id'));
     if (adminOnly.has(id) && !user.admin) throw new HttpError(403, 'Only a Jellyfin admin can change this.');
     const q = Object.fromEntries(url.searchParams);
